@@ -313,7 +313,7 @@ def create_batch(body: BatchBody, user: dict = Depends(get_token_user)):
 
 @app.put("/api/products/batches/{bid}")
 def update_batch(bid: str, body: BatchBody, user: dict = Depends(get_token_user)):
-    conn = get_db
+    conn = get_db()
     conn.execute("UPDATE product_batches SET product_id=?,expiry_date=?,quantity=?,notes=? WHERE id=?",
                  (body.product_id, body.expiry_date, body.quantity, body.notes, bid))
     conn.commit()
@@ -362,7 +362,7 @@ def create_template(body: dict, user: dict = Depends(get_token_user)):
 
 @app.put("/api/checklists/templates/{tid}")
 def update_template(tid: str, body: dict, user: dict = Depends(get_token_user)):
-    conn = get_db
+    conn = get_db()
     conn.execute("UPDATE checklist_templates SET phase=?,task_name=?,order_index=?,is_critical=? WHERE id=?",
                  (body["phase"], body["task_name"], body.get("order_index", 0), body.get("is_critical", 0), tid))
     conn.commit()
@@ -385,7 +385,7 @@ def reorder_templates(body: dict, user: dict = Depends(get_token_user)):
 
 @app.put("/api/checklists/templates/{tid}/move")
 def move_template(tid: str, body: dict, user: dict = Depends(get_token_user)):
-    conn = get_db
+    conn = get_db()
     t = conn.execute("SELECT * FROM checklist_templates WHERE id = ?", (tid,)).fetchone()
     if not t:
         raise HTTPException(status_code=404)
@@ -412,7 +412,7 @@ def get_entries(date: str, phase: str, user: dict = Depends(get_token_user)):
 
 @app.put("/api/checklists/entries/{eid}")
 def update_entry(eid: str, body: dict, user: dict = Depends(get_token_user)):
-    conn = get_db
+    conn = get_db()
     now = datetime.utcnow().isoformat() if body.get("completed") else None
     conn.execute("UPDATE checklist_entries SET completed=?,completed_at=?,observations=? WHERE id=?",
                  (body.get("completed", 0), now, body.get("observations", ""), eid))
@@ -468,7 +468,7 @@ def create_incident(body: IncidentBody, user: dict = Depends(get_token_user)):
 
 @app.put("/api/incidents/{iid}")
 def update_incident(iid: str, body: dict, user: dict = Depends(get_token_user)):
-    conn = get_db
+    conn = get_db()
     now = datetime.utcnow().isoformat() if body.get("status") == "resuelta" else None
     conn.execute("UPDATE incidents SET category=?,description=?,urgency=?,status=?,resolution=?,resolved_at=? WHERE id=?",
                  (body.get("category", "otros"), body.get("description", ""), body.get("urgency", "media"),
@@ -521,7 +521,7 @@ def create_timesheet(body: TimesheetBody, user: dict = Depends(get_token_user)):
 
 @app.put("/api/timesheet/{tid}")
 def update_timesheet(tid: str, body: TimesheetBody, user: dict = Depends(get_token_user)):
-    conn = get_db
+    conn = get_db()
     total = calc_hours(body.start_time, body.end_time, body.break_minutes)
     conn.execute("UPDATE timesheet SET date=?,start_time=?,end_time=?,break_minutes=?,total_hours=?,shift_type=?,notes=? WHERE id=?",
                  (body.date, body.start_time, body.end_time, body.break_minutes, total, body.shift_type, body.notes, tid))
