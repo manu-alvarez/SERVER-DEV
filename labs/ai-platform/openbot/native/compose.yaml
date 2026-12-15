@@ -1,0 +1,30 @@
+x-openbot: &openbot
+  image: ${OPENBOT_VERIFIED_IMAGE:?Use the locally verified amd64 image digest}
+  user: "1000:1000"
+  cap_drop: [ALL]
+  cap_add: [SYS_CHROOT]
+  security_opt:
+    - seccomp=./seccomp-v0.89.0.json
+    - no-new-privileges:true
+  shm_size: 1g
+  stop_grace_period: 60s
+  pids_limit: 256
+  mem_limit: 1400m
+  cpus: 0.8
+services:
+  manu:
+    <<: *openbot
+    container_name: ai-suite-openbot-manu
+    networks: [manu_private]
+    volumes: [manu_state:/data]
+  ruben:
+    <<: *openbot
+    container_name: ai-suite-openbot-ruben
+    networks: [ruben_private]
+    volumes: [ruben_state:/data]
+networks:
+  manu_private: {name: ai-suite-openbot-manu-private, internal: true}
+  ruben_private: {name: ai-suite-openbot-ruben-private, internal: true}
+volumes:
+  manu_state: {name: ai-suite-openbot-manu-state}
+  ruben_state: {name: ai-suite-openbot-ruben-state}
