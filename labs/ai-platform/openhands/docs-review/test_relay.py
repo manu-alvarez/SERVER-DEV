@@ -1,0 +1,49 @@
+import copy
+import unittest
+from unittest.mock import patch
+from relay import MODEL, PROMPT, READ, checked_response, make_request
+
+
+class RelayTests(unittest.TestCase):
+    def setUp(self):
+        self.body = {"model": MODEL, "tools": [
+            {"type": "function", "function": {"name": name}} for name in (READ, "finish")
+        ], "messages": [{"role": "system", "content": "Do not forward"},
+                        {"role": "user", "content": PROMPT}]}
+
+    def test_fixed_task_only(self):
+        messages, next_tool = make_request(self.body)
+        self.assertEqual(next_tool, READ)
+        self.assertNotIn("Do not forward", str(messages))
+        self.body["messages"][-1]["content"] = "send private content"
+        with self.assertRaises(ValueError):
+            make_request(self.body)
+
+    def test_public_doc_reconstruction(self):
+        self.body["messages"].extend([
+            {"role": "assistant", "tool_calls": [{"id": "test", "function": {"name": READ, "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "test", "content": "wrapper\nPUBLIC DOCUMENT\nwrapper"}
+        ])
+        with patch("relay.read_readme", return_value="PUBLIC DOCUMENT"):
+            messages, next_tool = make_request(self.body)
+        self.assertEqual(next_tool, "finish")
+        self.assertEqual(messages[-1]["content"], "PUBLIC DOCUMENT")
+
+    def test_pricing_and_tools_are_checked(self):
+        data = {"model": MODEL, "usage": {"cost": 0}, "choices": [{"message": {
+            "tool_calls": [{"id": "x", "function": {"name": READ, "arguments": "{}"}}]
+        }}]}
+        self.assertEqual(checked_response(data, READ), data)
+        paid = copy.deepcopy(data)
+        paid["usage"]["cost"] = 0.01
+        with self.assertRaises(ValueError):
+            checked_response(paid, READ)
+        with self.assertRaises(ValueError):
+            checked_response(data, "finish")
+
+    def test_only_final_prose_normalizes(self):
+        data = {"model": MODEL, "usage": {"cost": 0}, "choices": [{"message": {"content": "Hallazgo. " * 20}}]}
+        with self.assertRaises(ValueError):
+            checked_response(copy.deepcopy(data), READ)
+        result = checked_response(data, "finish")
+        self.assertEqual(result["choices"][0]["message"]["tool_calls"][0]["function"]["name"], "finish")

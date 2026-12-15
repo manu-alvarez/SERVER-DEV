@@ -1,0 +1,158 @@
+"""Forward only a pinned public README and a fixed task to a zero-cost route."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hmac
+import json
+import os
+import re
+from threading import BoundedSemaphore
+from urllib.request import build_opener, HTTPRedirectHandler, ProxyHandler, Request
+
+from contract import MODEL, PROMPT, READ, SYSTEM, read_readme
+
+SLOT = BoundedSemaphore(1)
+NAMES = (READ, "finish")
+TOOLS = [
+    {"type": "function", "function": {"name": READ, "description": "Read the public project README.",
+     "parameters": {"type": "object", "properties": {}, "additionalProperties": False}}},
+    {"type": "function", "function": {"name": "finish", "description": "Return the final review.",
+     "parameters": {"type": "object", "properties": {"message": {"type": "string"}},
+                    "required": ["message"], "additionalProperties": False}}},
+]
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def make_request(raw):
+    if (raw.get("model") != MODEL or raw.get("stream") or raw.get("functions") or raw.get("n", 1) != 1
+            or sorted(x["function"]["name"] for x in raw["tools"] if x["type"] == "function") != sorted(NAMES)
+            or len(raw["tools"]) != 2):
+        raise ValueError
+    orig = raw["messages"]
+    if len(orig) not in (2, 4) or [m["role"] for m in orig] not in (
+            ["system", "user"], ["system", "user", "assistant", "tool"]):
+        raise ValueError
+    if orig[1]["content"].strip() != PROMPT:
+        raise ValueError
+    clean = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": PROMPT}]
+    if len(orig) == 2:
+        return clean, READ
+    text = read_readme()
+    call, = orig[2]["tool_calls"]
+    fn = call["function"]
+    tid = call["id"]
+    if (fn["name"] != READ or json.loads(fn["arguments"]) != {}
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", tid)
+            or (orig[3]["tool_call_id"] != tid and orig[3].get("name") != READ)
+            or text.strip() not in orig[3]["content"]):
+        raise ValueError
+    clean.extend([
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"type": "function", "id": tid, "function": {"name": READ, "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": tid, "content": text}])
+    return clean, "finish"
+
+
+def checked_response(out, expected):
+    if out["model"] != MODEL or type(out["usage"]["cost"]) not in (int, float) or out["usage"]["cost"] != 0:
+        raise ValueError
+    choice, = out["choices"]
+    msg = choice["message"]
+    calls = msg.get("tool_calls")
+    if not calls and expected == "finish" and isinstance(msg.get("content"), str):
+        # Some free providers return final prose despite requesting a finish tool.
+        # Normalize only this terminal, read-only action; never synthesize a read.
+        calls = [{"id": "public_docs_finish", "type": "function",
+                  "function": {"name": "finish", "arguments": json.dumps({"message": msg["content"]})}}]
+        msg["content"] = None
+        msg["tool_calls"] = calls
+        choice["finish_reason"] = "tool_calls"
+    call, = calls or []
+    f = call["function"]
+    args = json.loads(f["arguments"])
+    if (f["name"] != expected or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", call["id"])
+            or (expected == READ and args != {})
+            or (expected == "finish" and (set(args) != {"message"} or
+                not isinstance(args["message"], str) or not 100 <= len(args["message"].strip()) <= 2400))):
+        raise ValueError
+    return out
+
+
+class Handler(BaseHTTPRequestHandler):
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(8)
+
+    def log_message(self, *_):
+        pass
+
+    def write_json(self, status, value):
+        body = json.dumps(value, ensure_ascii=False).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def error(self, code, message):
+        self.write_json(code, {"error": {"message": message}})
+
+    def auth(self):
+        token = os.environ.get("OPENAI_API_KEY", "")
+        if token and hmac.compare_digest(self.headers.get("Authorization", "").encode(), ("Bearer " + token).encode()):
+            return True
+        self.error(401, "Authentication required")
+        return False
+
+    def do_GET(self):
+        if self.auth():
+            if self.path != "/v1/models":
+                return self.error(404, "Unsupported path")
+            self.write_json(200, {"object": "list", "data": [{"id": MODEL, "object": "model",
+                            "created": 0, "owned_by": "OpenRouter free", "context_length": 60000}]})
+
+    def do_POST(self):
+        if not self.auth():
+            return
+        if self.path != "/v1/chat/completions":
+            return self.error(404, "Unsupported path")
+        try:
+            n = int(self.headers.get("Content-Length", "0"))
+            if not 0 < n <= 32768 or self.headers.get("Transfer-Encoding"):
+                raise ValueError
+            messages, wanted = make_request(json.loads(self.rfile.read(n)))
+        except (ValueError, KeyError, TypeError, AttributeError, OSError):
+            return self.error(400, "Only the pinned public-document review is supported")
+        if not SLOT.acquire(False):
+            return self.error(429, "Busy")
+        try:
+            body = {"model": MODEL, "messages": messages, "max_tokens": 620, "tools": TOOLS,
+                    "tool_choice": {"type": "function", "function": {"name": wanted}},
+                    "provider": {"allow_fallbacks": False, "require_parameters": True,
+                                 "max_price": {"prompt": 0, "completion": 0, "request": 0}}}
+            req = Request("https://openrouter.ai/api/v1/chat/completions", json.dumps(body).encode(),
+                          {"Authorization": "Bearer " + os.environ["OPENROUTER_SUITE_KEY"],
+                           "Content-Type": "application/json"})
+            with build_opener(NoRedirect(), ProxyHandler({})).open(req, timeout=25) as response:
+                data = response.read(262145)
+            if len(data) > 262144:
+                raise ValueError
+            self.write_json(200, checked_response(json.loads(data), wanted))
+        except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
+            code = getattr(exc, "code", None)
+            field = exc.args[0] if isinstance(exc, KeyError) and exc.args[0] in {
+                "model", "usage", "cost", "choices", "message", "function", "name", "arguments", "id"
+            } else ""
+            print("Public documentation route unavailable", code or type(exc).__name__, field, flush=True)
+            self.error(429 if code in (402, 429) else 502, "No verified free response")
+        finally:
+            SLOT.release()
+
+
+if __name__ == "__main__":
+    read_readme()
+    with ThreadingHTTPServer(("0.0.0.0", 8789), Handler) as server:
+        server.serve_forever()
