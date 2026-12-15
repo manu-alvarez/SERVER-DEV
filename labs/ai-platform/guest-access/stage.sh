@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 [ "$#" -eq 1 ] || exit 64
-case "$1" in jesus|ruben) who=$1 ;; *) exit 64 ;; esac
+case "$1" in jesus|ruben|arantxa) who=$1 ;; *) exit 64 ;; esac
 image=sha256:a1f53f3eef2c36ea9881940691eeed6a99fea48288485b78a8d3eba860814a1e
 name=central-ia-guest-$who
 net=$name-private

@@ -15,3 +15,5 @@ principal ni publicar el panel de administración actual.
 
 Reversión no destructiva: detener la instancia invitada y desactivar su
 entrada en el túnel. Mantener el volumen individual.
+
+The allowlist also supports a separately isolated Arantxa instance. Guest email addresses and authentication secrets are never committed.
