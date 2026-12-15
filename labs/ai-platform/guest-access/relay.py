@@ -139,6 +139,8 @@ class Handler(BaseHTTPRequestHandler):
                 headers["Authorization"] = "Bearer " + token
             else:
                 conn = self.server.connection()
+                if not getattr(self.server, "guest", False) and body["model"] == MODEL:
+                    body["reasoning_effort"] = "none"
             conn.request("POST", PATH_CHAT, json.dumps(body).encode(), headers)
             response = conn.getresponse()
             if response.status == 429:
