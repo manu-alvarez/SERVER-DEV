@@ -1,7 +1,7 @@
 """
 title: OpenHands · Crear checklist
 version: 0.1.0
-description: Genera una app checklist HTML offline. Envía un JSON con title, description e items.
+description: Genera un checklist HTML offline. Escribe el título en la primera línea y una tarea por línea.
 """
 import http.client
 import json
@@ -31,12 +31,19 @@ class Pipe:
         if not isinstance(spec,str) or len(spec.encode()) > 12000:
             return "Envía un JSON con title, description e items."
         try:
-            spec = json.loads(spec)
+            if spec.lstrip().startswith("{"):
+                spec = json.loads(spec)
+            else:
+                lines = [line.strip() for line in spec.splitlines() if line.strip()]
+                if len(lines) < 2:
+                    raise ValueError
+                items = [line.removeprefix("- ").removeprefix("• ") for line in lines[1:]]
+                spec = {"title": lines[0], "description": "Mi lista de tareas", "items": items}
             if type(spec) is not dict:
                 raise ValueError
         except ValueError:
-            return 'Ejemplo: {"title":"Mi lista","description":"Qué quiero organizar","items":["Primer paso","Segundo paso"]}'
-        conn = http.client.HTTPConnection("central-checklist",8792,timeout=22)
+            return "Escribe el título en la primera línea y una tarea por línea debajo."
+        conn = http.client.HTTPConnection("central-checklist",8792,timeout=48)
         try:
             conn.request("POST","/v1/apps/checklist",json.dumps(spec).encode(),
                          {"Authorization":"Bearer "+token,"X-Central-Owner":uid,"Content-Type":"application/json"})
