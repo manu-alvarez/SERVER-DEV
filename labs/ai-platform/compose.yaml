@@ -1,0 +1,98 @@
+services:
+  gateway:
+    image: ${LAB_PYTHON_IMAGE:?Pin the lab image by digest}
+    command: ["python", "-B", "/lab/gateway.py"]
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 96m
+    pids_limit: 64
+    cpus: 0.30
+    environment:
+      LAB_CHAT_TOKEN: ${LAB_CHAT_TOKEN:?Generate a distinct random token}
+      LAB_FLOW_TOKEN: ${LAB_FLOW_TOKEN:?Generate a distinct random token}
+      LAB_OLLAMA_ADDRESS: ${LAB_OLLAMA_ADDRESS:-}
+    volumes:
+      - ./gateway.py:/lab/gateway.py:ro
+      - ./qwen.py:/lab/qwen.py:ro
+    networks: [chat, flows]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/healthz',timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+
+  postgres:
+    image: ${LAB_POSTGRES_IMAGE:?Pin the lab image by digest}
+    mem_limit: 384m
+    cpus: 0.40
+    environment:
+      POSTGRES_DB: lab_n8n
+      POSTGRES_USER: lab_n8n
+      POSTGRES_PASSWORD: ${LAB_DB_PASSWORD:?Generate a random password}
+    volumes: [postgres_lab:/var/lib/postgresql/data]
+    networks: [data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "lab_n8n", "-d", "lab_n8n"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+
+  n8n:
+    image: ${LAB_N8N_IMAGE:?Pin the lab image by digest}
+    mem_limit: 1200m
+    cpus: 0.75
+    depends_on:
+      postgres: {condition: service_healthy}
+      gateway: {condition: service_healthy}
+    environment:
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_USER: lab_n8n
+      DB_POSTGRESDB_DATABASE: lab_n8n
+      DB_POSTGRESDB_PASSWORD: ${LAB_DB_PASSWORD:?Missing lab password}
+      N8N_ENCRYPTION_KEY: ${LAB_N8N_KEY:?Missing lab encryption key}
+      N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_VERSION_NOTIFICATIONS_ENABLED: "false"
+      N8N_TEMPLATES_ENABLED: "false"
+      N8N_COMMUNITY_PACKAGES_ENABLED: "false"
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "true"
+      NODES_EXCLUDE: '["n8n-nodes-base.executeCommand","n8n-nodes-base.localFileTrigger","n8n-nodes-base.readWriteFile"]'
+      N8N_CONCURRENCY_PRODUCTION_LIMIT: "2"
+      GENERIC_TIMEZONE: Europe/Madrid
+      TZ: Europe/Madrid
+    volumes: [n8n_lab:/home/node/.n8n]
+    networks: [flows, data]
+
+  webui:
+    image: ${LAB_WEBUI_IMAGE:?Pin the lab image by digest}
+    mem_limit: 1200m
+    cpus: 0.90
+    depends_on:
+      gateway: {condition: service_healthy}
+    environment:
+      OFFLINE_MODE: "true"
+      WEBUI_AUTH: "true"
+      WEBUI_SECRET_KEY: ${LAB_WEBUI_KEY:?Missing lab session key}
+      ENABLE_ADMIN_CHAT_ACCESS: "false"
+      ENABLE_OPENAI_API_PASSTHROUGH: "false"
+      ENABLE_OLLAMA_API: "false"
+      OPENAI_API_BASE_URL: http://gateway:8765/v1
+      OPENAI_API_KEY: ${LAB_CHAT_TOKEN:?Missing chat gateway token}
+      DEFAULT_MODELS: lab-local
+      ENABLE_SIGNUP: "false"
+      WEBUI_ADMIN_EMAIL: owner@lab.invalid
+      WEBUI_ADMIN_PASSWORD: ${LAB_WEBUI_ADMIN_PASSWORD:?Missing synthetic administrator password}
+    volumes: [webui_lab:/app/backend/data]
+    networks: [chat]
+
+networks:
+  chat: {internal: true}
+  flows: {internal: true}
+  data: {internal: true}
+volumes:
+  postgres_lab: {}
+  n8n_lab: {}
+  webui_lab: {}
