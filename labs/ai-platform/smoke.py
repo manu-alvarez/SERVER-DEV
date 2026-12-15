@@ -43,3 +43,14 @@ for token_name in ("LAB_CHAT_TOKEN", "LAB_FLOW_TOKEN"):
     assert status == 200 and "simulada" in output["choices"][0]["message"]["content"]
     assert output["usage"]["total_tokens"] == 0
 print("Two service keys validated; no live provider was called.")
+
+_, state = request("http://gateway:8765/healthz")
+if json.loads(state)["local_model_enabled"]:
+    token = os.environ["LAB_CHAT_TOKEN"]
+    with opener.open(Request("http://gateway:8765/v1/chat/completions",
+        data=json.dumps({"model":"vps-qwen","messages":[{"role":"user","content":"Responde solo LISTO a esta prueba sintetica."}]}).encode(),
+        headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"}),timeout=85) as r:
+        result=json.load(r)
+        assert r.status==200 and result["model"]=="vps-qwen"
+        assert result["choices"][0]["message"]["content"].strip().strip(".!").upper()=="LISTO"
+    print("Ollama local: respuesta LISTO verificada por el gateway.")

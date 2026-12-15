@@ -12,7 +12,7 @@ if [ ! -e .env ]; then
     'LAB_PYTHON_IMAGE=python:3.12-alpine'
     'LAB_POSTGRES_IMAGE=postgres:16-alpine'
     'LAB_N8N_IMAGE=docker.n8n.io/n8nio/n8n:3.5.8'
-    'LAB_WEBUI_IMAGE=ghcr.io/open-webui/open-webui:v0.14.0'
+    'LAB_WEBUI_IMAGE=ghcr.io/open-webui/open-webui:v0.14.0-slim'
   )
   draft=$(mktemp .env.stage.XXXXXX)
   for image in "${images[@]}"; do

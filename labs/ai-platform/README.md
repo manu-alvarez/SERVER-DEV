@@ -11,7 +11,7 @@ Primera entrega ejecutable a partir del [ADR de coste cero](../../docs/ADR-CENTR
 
 ## Iniciar y comprobar
 1. Elegir un sistema con Docker Compose y al menos 3 GiB de RAM disponible reservable para este entorno. Crear .env local privado desde una instalación separada: variables LAB_PYTHON_IMAGE, LAB_POSTGRES_IMAGE, LAB_N8N_IMAGE y LAB_WEBUI_IMAGE con digests oficiales; generar valores distintos con `openssl rand -hex 32` para LAB_CHAT_TOKEN, LAB_FLOW_TOKEN, LAB_DB_PASSWORD, LAB_N8N_KEY, LAB_WEBUI_KEY y LAB_WEBUI_ADMIN_PASSWORD.
-2. Versiones candidatas, no aliases flotantes: Open WebUI v0.14.0, n8n 3.5.8, PostgreSQL 16 alpine y Python 3.12 alpine, comprobando disponibilidad y fijando el digest que se pruebe.
+2. Versiones candidatas, no aliases flotantes: Open WebUI v0.14.0-slim (inferencia y embeddings no se ejecutan en el contenedor de interfaz), n8n 3.5.8, PostgreSQL 16 alpine y Python 3.12 alpine, comprobando disponibilidad y fijando el digest que se pruebe.
 3. Ejecutar `docker compose -p ai-platform-lab config --quiet`, luego `docker compose -p ai-platform-lab up -d --wait --wait-timeout 180`. No usar el nombre de proyecto de producción. Leer `docker compose -p ai-platform-lab ps`.
 4. Probar adaptador con `python3 -m unittest -v`; incluye autenticación, modelos/peticiones no permitidos y streaming. Verificar los servicios desde dentro por sus rutas de salud y usar exclusivamente datos ficticios.
 5. Para pausar, `docker compose -p ai-platform-lab stop`. No usar `down -v` ni purgas. Publicar una interfaz solo después de comprobar autenticación, dos usuarios, permisos mínimos por usuario, cuota cero y restauración en otro entorno.
