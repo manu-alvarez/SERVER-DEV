@@ -1,0 +1,8 @@
+{
+	admin off
+	auto_https off
+}
+:8081 {
+	bind 127.0.0.1
+	reverse_proxy suite-chat:8080
+}
