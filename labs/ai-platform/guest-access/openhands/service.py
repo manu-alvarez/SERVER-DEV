@@ -81,6 +81,12 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     settings = config()
+    # Initialize the SDK once, outside request threads and without network telemetry.
+    os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+    os.environ.setdefault("OTEL_SDK_DISABLED", "true")
+    from tool_adapter import build_native
+    if not callable(build_native):
+        raise RuntimeError("The native OpenHands executor is unavailable")
     addr = os.environ.get("CHECKLIST_LISTEN","127.0.0.1")
     with ThreadingHTTPServer((addr,8792),Handler) as server:
         server.settings = settings
