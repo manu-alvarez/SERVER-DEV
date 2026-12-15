@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":1,"method":"openhuman.inference_update_local_settings","params":{"runtime_enabled":true,"opt_in_confirmed":true,"provider":"lm_studio","base_url":"http://central-model:8791/v1","model_id":"qwen3.5:4b","chat_model_id":"qwen3.5:4b","usage_embeddings":false}}
