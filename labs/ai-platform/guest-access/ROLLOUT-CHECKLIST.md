@@ -12,6 +12,7 @@ correos, credenciales ni datos de pruebas privadas.
 - [x] OpenHuman: conversación de texto en modelo local, no herramientas ni adjuntos.
 - [x] OpenHands: creación de un checklist HTML con el SDK nativo, no edición general de proyectos.
 - [x] Instancia independiente de OpenBot por invitado. Inicio del servicio verificado; vinculación no incluida en este check.
+- [x] Pasarelas de cuenta y señalización de OpenBot verificadas para los dos espacios sin salida previa. Esto no vincula cuentas ni activa WebRTC.
 - [x] Instrucciones de acceso enviadas por separado.
 
 ## Pendiente, en orden de entrega
