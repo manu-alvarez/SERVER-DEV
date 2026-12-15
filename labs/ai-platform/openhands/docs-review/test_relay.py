@@ -1,7 +1,7 @@
 import copy
 import unittest
 from unittest.mock import patch
-from relay import MODEL, PROMPT, READ, checked_response, make_request
+from relay import MODEL, PROMPT, READ, WRITERS, checked_response, editorial_fallback, make_request
 
 
 class RelayTests(unittest.TestCase):
@@ -54,3 +54,25 @@ class RelayTests(unittest.TestCase):
         }]}
         with self.assertRaisesRegex(ValueError, "truncated_report"):
             checked_response(data, "finish")
+
+    def test_writer_cannot_request_a_tool_read(self):
+        data = {"model": WRITERS[0], "usage": {"cost": 0}, "choices": [{"message": {
+            "tool_calls": [{"id": "x", "function": {"name": READ, "arguments": "{}"}}]}}]}
+        with self.assertRaises(ValueError):
+            checked_response(data, READ, WRITERS[0])
+
+    def test_writer_model_is_checked_before_aliasing(self):
+        data = {"model": WRITERS[0], "usage": {"cost": 0}, "choices": [{
+            "finish_reason": "stop", "message": {"content": "Hallazgo. " * 20}}]}
+        with self.assertRaises(ValueError):
+            checked_response(copy.deepcopy(data), "finish", WRITERS[1])
+        paid = copy.deepcopy(data)
+        paid["usage"]["cost"] = 0.01
+        with self.assertRaises(ValueError):
+            checked_response(paid, "finish", WRITERS[0])
+        self.assertEqual(checked_response(data, "finish", WRITERS[0])["model"], MODEL)
+
+    def test_editorial_fallback_is_terminal_and_labeled(self):
+        self.assertIsNone(editorial_fallback(READ))
+        fallback = checked_response(editorial_fallback("finish"), "finish")
+        self.assertIn("sin generaci", str(fallback))

@@ -9,7 +9,8 @@ MCP, credenciales de usuario, sockets del host ni contexto privado.
 - `runner.py`: trabajador aislado con la imagen existente `openhands-private-tool-canary:1.69.0`.
 - `relay.py`: pasarela interna con tarea y documento fijos, sin forwarding genérico. Exige
   precio cero y comprobación del coste real, no permite alternativas de pago.
-- `contract.py`: referencia y hash del README, instrucciones y nombre de modelo autorizado.
+- `contract.py`: referencia y hash del README e instrucciones. Liquid solicita la lectura; la redacción rota entre dos modelos gratuitos fijados.
+- `editorial_report.py`: notas editoriales sobre esa revisión exacta, usadas únicamente si falla la redacción gratuita, después de la lectura real y rotuladas como revisión local sin generación de un modelo.
 - `test_relay.py`: contrato fijo, reconstrucción de mensajes y rechazo de cobro.
 - `run-on-vps.sh`: ejecución puntual y reversible sin reiniciar servicios ni publicar puertos.
 
