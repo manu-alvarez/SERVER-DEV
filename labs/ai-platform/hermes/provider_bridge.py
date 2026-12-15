@@ -60,7 +60,7 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < n <= 1048576 or self.headers.get("Transfer-Encoding"):
                 raise ValueError
             v = json.loads(self.rfile.read(n))
-            if v.get("model") != MODEL or v.get("stream") or v.get("tools") or v.get("functions"):
+            if v.get("model") != MODEL or type(v.get("stream", False)) is not bool or v.get("tools") or v.get("functions"):
                 raise ValueError
             messages = v["messages"]
             if not 1 <= len(messages) <= 64:
@@ -70,7 +70,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError
             messages = [{"role": m["role"], "content": m["content"]} for m in messages]
         except (KeyError, TypeError, ValueError, AttributeError, OSError):
-            return self.error(400, "Only non-streaming text requests on the approved model")
+            return self.error(400, "Only text requests without tools on the approved model")
         if not SLOT.acquire(False):
             return self.error(429, "Private Hermes bridge busy")
         try:
@@ -87,7 +87,23 @@ class Handler(BaseHTTPRequestHandler):
             result = json.loads(raw)
             if result["model"] != MODEL or result["usage"]["cost"] != 0:
                 return self.error(502, "Unverified upstream route/cost")
-            self.send_json(200, result)
+            if v.get("stream"):
+                choice = result["choices"][0]
+                msg = choice["message"]
+                base = {k: result[k] for k in ("id", "model", "created")}
+                parts = [{"delta": {"role": "assistant", "content": msg.get("content") or ""},
+                          "finish_reason": None},
+                         {"delta": {}, "finish_reason": choice.get("finish_reason") or "stop"}]
+                data = ("".join("data: "+json.dumps({**base, "object": "chat.completion.chunk",
+                        "choices": [{"index": 0, **part}]})+"\n\n" for part in parts) +
+                        "data: [DONE]\n\n").encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            else:
+                self.send_json(200, result)
         except HTTPError as exc:
             status = exc.code
             exc.close()
