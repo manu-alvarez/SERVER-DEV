@@ -3,11 +3,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hmac
 import json
 import os
+import re
 from threading import BoundedSemaphore
 from urllib.error import HTTPError, URLError
 from urllib.request import build_opener, ProxyHandler, Request
 
 from qwen import NoRedirect
+from calculator import NAME, SCHEMA, valid
 
 MODEL = "liquid/lfm-3-1.7b:free"
 API = "https://openrouter.ai/api/v1/chat/completions"
@@ -55,28 +57,67 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path != "/v1/chat/completions":
             return self.error(404, "Unsupported path")
+        stage = "envelope"
         try:
             n = int(self.headers.get("Content-Length", "0"))
             if not 0 < n <= 1048576 or self.headers.get("Transfer-Encoding"):
                 raise ValueError
             v = json.loads(self.rfile.read(n))
-            if v.get("model") != MODEL or v.get("stream") or v.get("tools") or v.get("functions"):
+            if v.get("model") != MODEL or type(v.get("stream", False)) is not bool or v.get("functions"):
                 raise ValueError
-            messages = v["messages"]
-            if not 1 <= len(messages) <= 64:
+            stage = "tool-list"
+            tools = v.get("tools") or []
+            if tools and (len(tools) != 1 or tools[0]["function"]["name"] != NAME
+                          or tools[0]["type"] != "function"):
                 raise ValueError
-            if any(m["role"] not in ("system", "user", "assistant") or
-                   not isinstance(m.get("content"), str) for m in messages):
+            stage = "messages"
+            raw_messages = v["messages"]
+            if not 1 <= len(raw_messages) <= 64:
                 raise ValueError
-            messages = [{"role": m["role"], "content": m["content"]} for m in messages]
+            messages = []
+            pending = set()
+            had_result = False
+            for m in raw_messages:
+                role, content = m["role"], m.get("content")
+                stage = "message-" + str(role)[:12]
+                if role not in {"system", "user", "assistant", "tool"} or not (
+                        isinstance(content, str) or (role=="assistant" and content is None)):
+                    raise ValueError
+                item = {"role": role, "content": content}
+                if m.get("tool_calls"):
+                    calls = m["tool_calls"]
+                    if not tools or role != "assistant" or len(calls)!=1 or pending:
+                        raise ValueError
+                    call = calls[0]
+                    cid = call["id"]
+                    if (not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}",cid) or
+                        call["function"]["name"]!=NAME or not valid(json.loads(call["function"]["arguments"]))):
+                        raise ValueError
+                    item["tool_calls"] = [{"id":cid,"type":"function","function":
+                                           {"name":NAME,"arguments":call["function"]["arguments"]}}]
+                    pending.add(cid)
+                if role=="tool":
+                    tid=m["tool_call_id"]
+                    if tid not in pending or len(content)>512:
+                        raise ValueError
+                    item["tool_call_id"]=tid
+                    pending.remove(tid)
+                    had_result=True
+                messages.append(item)
+            if pending:
+                raise ValueError
         except (KeyError, TypeError, ValueError, AttributeError, OSError):
-            return self.error(400, "Only non-streaming text requests on the approved model")
+            print("Hermes provider rejected shape:", stage, flush=True)
+            return self.error(400, "Only approved Hermes requests are permitted")
         if not SLOT.acquire(False):
             return self.error(429, "Private Hermes bridge busy")
         try:
             payload = {"model": MODEL, "messages": messages, "max_tokens": 1024,
                        "provider": {"allow_fallbacks": False,
                                     "max_price": {"prompt": 0, "completion": 0, "request": 0}}}
+            if tools and not had_result:
+                payload["tools"] = [{"type":"function","function":SCHEMA}]
+                payload["provider"]["require_parameters"] = True
             req = Request(API, json.dumps(payload).encode(),
                           {"Authorization": "Bearer " + os.environ["OPENROUTER_SUITE_KEY"],
                            "Content-Type": "application/json"})
@@ -87,7 +128,31 @@ class Handler(BaseHTTPRequestHandler):
             result = json.loads(raw)
             if result["model"] != MODEL or result["usage"]["cost"] != 0:
                 return self.error(502, "Unverified upstream route/cost")
-            self.send_json(200, result)
+            outputs = result["choices"][0]["message"].get("tool_calls") or []
+            if outputs and (not tools or had_result or len(outputs)!=1 or
+                            outputs[0]["function"]["name"]!=NAME or
+                            not valid(json.loads(outputs[0]["function"]["arguments"])) or
+                            not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}",outputs[0]["id"])):
+                return self.error(502,"Unexpected tool call")
+            if v.get("stream"):
+                choice = result["choices"][0]
+                msg = choice["message"]
+                base = {k: result[k] for k in ("id", "model", "created")}
+                parts = [{"delta": {"role": "assistant", "content": msg.get("content") or ""},
+                          "finish_reason": None},
+                         {"delta": {}, "finish_reason": choice.get("finish_reason") or "stop"}]
+                if outputs:
+                    parts[0]["delta"]["tool_calls"]=[{"index":0,**outputs[0]}]
+                data = ("".join("data: "+json.dumps({**base, "object": "chat.completion.chunk",
+                        "choices": [{"index": 0, **part}]})+"\n\n" for part in parts) +
+                        "data: [DONE]\n\n").encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            else:
+                self.send_json(200, result)
         except HTTPError as exc:
             status = exc.code
             exc.close()
