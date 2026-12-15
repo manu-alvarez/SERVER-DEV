@@ -1,0 +1,51 @@
+{
+  "id": "LabCentinelaV1a1",
+  "name": "Centinela | Diagnóstico interno",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "f4f9aa51-3084-47e5-80bd-e550940a10b1",
+      "name": "Inicio manual",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://centinela:8780/run",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "d59bdefa-9b29-4016-aab0-d884d484b400",
+      "name": "Diagnostico LangGraph",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        260,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Inicio manual": {
+      "main": [
+        [
+          {
+            "node": "Diagnostico LangGraph",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

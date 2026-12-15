@@ -1,0 +1,23 @@
+services:
+  centinela:
+    build:
+      context: ./centinela
+      dockerfile: Containerfile
+      args:
+        CENTINELA_BASE_IMAGE: ${LAB_PYTHON_IMAGE:?Set the pinned Python image}
+    networks: [flows]
+    volumes: [centinela_state:/state]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 192m
+    pids_limit: 64
+    cpus: 0.35
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8780/healthz',timeout=4)"]
+      interval: 20s
+      timeout: 15s
+      retries: 3
+volumes:
+  centinela_state: {}
