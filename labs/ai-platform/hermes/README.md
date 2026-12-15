@@ -9,3 +9,7 @@ Esta conexión admite texto; para clientes que solicitan SSE, empaqueta la respu
 ## Entrada en el panel
 
 `panel_runtime.py` ejecuta el SDK real de Hermes mediante la pasarela anterior. El contenedor de Hermes no publica puertos: se une solo a la red interna de su proveedor y a otra red interna privada del panel. Home temporal; no montar archivos personales ni añadir herramientas implícitas. En el arranque, pasar `OPENAI_API_KEY` con token cliente de la pasarela (no la clave de OpenRouter) y `PANEL_TOKEN` propio. Ejecutar con `PYTHONPATH=/opt/hermes` dentro de la imagen Hermes fijada. `panel_pipe.py` se instala como función privada `hermes_nube_gratuita`, deniega cualquier usuario fuera de la lista aprobada y no envía historial, adjuntos o herramientas.
+
+## Calculadora nativa
+
+La entrada `Calcula:` activa exclusivamente la herramienta determinista `suite_calculate`. No evalúa expresiones, ni lee archivos, ni usa shell o red. Solo acepta dos operandos decimales acotados y suma, resta, multiplica o divide. La ruta devuelve error si Hermes afirma un cálculo sin haber llamado realmente a la herramienta. Se desactiva el catálogo de herramientas diferidas; la pasarela reconstruye el único esquema permitido y valida sus argumentos. Para el despliegue actual de archivos montados individualmente, generar ambos entrypoints con `python3 hermes/build_panel_bundle.py /tmp/hermes-panel-bundle` y sustituir únicamente estos dos ficheros. Verificado: 6,25 × 4 devolvió 25 por invocación real.

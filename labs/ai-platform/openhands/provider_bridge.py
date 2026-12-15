@@ -39,6 +39,7 @@ class Handler(BaseHandler):
             return
         if self.path != "/v1/chat/completions":
             return self.error(404, "Unsupported path")
+        stage="envelope"
         try:
             n = int(self.headers.get("Content-Length", "0"))
             if not 0 < n <= 65536 or self.headers.get("Transfer-Encoding"):
@@ -46,10 +47,12 @@ class Handler(BaseHandler):
             v = json.loads(self.rfile.read(n))
             if v.get("model") != MODEL or v.get("stream") or v.get("functions") or v.get("n", 1) != 1:
                 raise ValueError
+            stage="tool-schema"
             names=[t["function"]["name"] for t in v["tools"] if t["type"]=="function"]
             if len(names) != 2 or set(names) != TOOL_SCHEMAS.keys() or len(v["tools"]) != 2:
                 raise ValueError
             messages=[]
+            stage="messages"
             pending=set()
             for m in v["messages"]:
                 role=m["role"]
@@ -57,9 +60,10 @@ class Handler(BaseHandler):
                 if role not in {"system","user","assistant","tool"} or not (
                         isinstance(text,str) or (role=="assistant" and text is None)):
                     raise ValueError
-                if isinstance(text,str) and len(text)>16000:
+                if isinstance(text,str) and len(text)>24000:
                     raise ValueError
                 item={"role":role,"content":text}
+                stage="message-"+role
                 if role=="assistant" and m.get("tool_calls"):
                     calls=[checked_call(c) for c in m["tool_calls"]]
                     if len(calls)!=1 or pending:
@@ -68,23 +72,26 @@ class Handler(BaseHandler):
                     pending.add(calls[0]["id"])
                 if role=="tool":
                     tid=m["tool_call_id"]
-                    if tid not in pending or len(text)>512:
+                    nonce=re.findall(r"(?<![0-9a-f])[0-9a-f]{16}(?![0-9a-f])",text)
+                    if len(pending)!=1 or len(text)>2048 or len(nonce)!=1:
                         raise ValueError
-                    item["tool_call_id"]=tid
-                    pending.remove(tid)
+                    if tid not in pending and m.get("name")!="read_fixture":
+                        raise ValueError
+                    item["tool_call_id"]=pending.pop()
+                    item["content"]=nonce[0]
                 messages.append(item)
             if not 1<=len(messages)<=12 or pending:
                 raise ValueError
         except (KeyError, TypeError, ValueError, AttributeError, OSError):
+            print("Rejected OpenHands shape:",stage,flush=True)
             return self.error(400,"Only read_fixture and finish are permitted")
         if not SLOT.acquire(False):
             return self.error(429,"Busy")
         try:
             tool="finish" if messages[-1]["role"]=="tool" else "read_fixture"
-            payload={"model":MODEL,"messages":messages,"max_tokens":512,"parallel_tool_calls":False,
+            payload={"model":MODEL,"messages":messages,"max_tokens":512,
                      "tools":[{"type":"function","function":{"name":n,"description":DESCRIPTIONS[n],
                      "parameters":s}} for n,s in TOOL_SCHEMAS.items()],
-                     "tool_choice":{"type":"function","function":{"name":tool}},
                      "provider":{"allow_fallbacks":False,"require_parameters":True,
                                  "max_price":{"prompt":0,"completion":0,"request":0}}}
             req=Request(API,json.dumps(payload).encode(),
@@ -105,6 +112,7 @@ class Handler(BaseHandler):
             self.send_json(200,out)
         except HTTPError as exc:
             status=exc.code
+            print("OpenRouter HTTP",status,flush=True)
             exc.close()
             self.error(429 if status in (402,429) else 502,"Free tool route unavailable")
         except (ValueError,TypeError,KeyError,IndexError,OSError):
