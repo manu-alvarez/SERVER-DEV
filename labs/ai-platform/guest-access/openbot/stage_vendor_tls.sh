@@ -64,7 +64,7 @@ for domain in api.openbot.run signal.openbot.run; do
   case "$code" in [1-5][0-9][0-9]) ;; *) exit 1 ;; esac
   printf '%s: TLS and HTTP %s\n' "$domain" "$code"
 done
-if docker exec "$guest" curl --noproxy '*' -fsS -I --connect-timeout 3 --max-time 5 \
+if docker exec "$guest" curl --noproxy '*' -ksS -I --connect-timeout 3 --max-time 5 \
   --connect-to example.invalid:443:api.openbot.run:443 https://example.invalid/ >/dev/null 2>&1; then
   echo 'Unexpected destination accepted' >&2
   exit 1
