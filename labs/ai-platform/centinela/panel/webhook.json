@@ -1,0 +1,57 @@
+{
+  "id": "LabCentinelaWeb1",
+  "name": "Centinela | Entrada privada del panel",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "centinela-diagnostico",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "f4f9aa51-3084-47e5-80bd-e550940a10b1",
+      "name": "Entrada privada",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "cad5f54f-8e8a-4c69-8d29-e0bce0c095e6"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://centinela:8780/run",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "d59bdefa-9b29-4016-aab0-d884d484b400",
+      "name": "Diagnostico LangGraph",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        260,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Entrada privada": {
+      "main": [
+        [
+          {
+            "node": "Diagnostico LangGraph",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
