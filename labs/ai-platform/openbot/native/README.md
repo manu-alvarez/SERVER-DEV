@@ -7,3 +7,17 @@ Usar `docker/seccomp.json` del tag oficial `v0.89.0`, guardado como `seccomp-v0.
 Cada instancia arranca primero en su propia red interna, con su propio volumen. La salida requiere una ACL de red activa en el namespace del contenedor antes de conectar su red de egress de propietario. Solo permite destinos IPv4 públicos de cuenta/señalización/relay verificados. No exponer entrada ni compartir red ni volumen de cuentas. No activar reinicio automático sin garantizar que la ACL se vuelve a crear antes de conectar egress. Los namespaces no son permanentes tras recrear contenedores. Si cambia un endpoint oficial, actualizar el conjunto y revalidar desde dentro. El HTTP 200 contra la API de cuenta no acredita login ni ICE/TURN de extremo a extremo.
 
 Manu: `docker exec -it ai-suite-openbot-manu openbot login --name Manu-VPS`. Rubén: vinculación separada en `ai-suite-openbot-ruben`; puede usar un claim oficial generado por su cuenta y redimido por un canal seguro. Nunca compartir códigos ni conceder SSH de administrador para vincular. Luego usar la interfaz oficial [OpenBot](https://openbot.run/app) con la cuenta del titular y el anfitrión correcto. Los perfiles de Smith y Harry se importan desde el paquete del directorio superior, evitando duplicados. No confundir la API de OpenBot con los modelos y agentes que viven en Open WebUI.
+
+### Gemini gratuito en Manu-VPS
+Se usa como proveedor personalizado de OpenCode en OpenBot, con la URL oficial
+`https://generativelanguage.googleapis.com/v1beta/openai/` y
+`gemini-3.5-flash-lite`. La clave solo se guarda en la configuración privada
+de la instancia; no va en Git ni en el Compose. No activar facturación y no
+añadir este proveedor a la instancia de Rubén con credenciales de Manu.
+Verificar con un hilo nuevo que contenga únicamente una petición sintética.
+
+Después de recrear la ACL base de Manu, ejecuta `./refresh-gemini-egress.sh`
+desde el VPS. También sirve para refrescar el DNS con Manu-VPS en marcha. El
+script comprueba que la red no sea la del host y que la ACL base siga siendo
+de denegación por defecto; añade solo destinos IPv4 de Gemini por HTTPS.
+La misma función no toca contenedores, volúmenes ni accesos de Rubén.
