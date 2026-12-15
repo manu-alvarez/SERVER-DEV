@@ -28,41 +28,48 @@ PATH_CHAT = "/v1/chat/completions"
 PATH_MODELS = "/v1/models"
 
 
+class ClientTextError(ValueError):
+    pass
+
+
 def checked_input(raw, cloud=False):
     obj = json.loads(raw)
-    if type(obj) is not dict or any(obj.get(k) for k in ("tools", "functions", "tool_choice", "function_call")):
-        raise ValueError("Tools are not supported by this route")
-    if obj.get("model") not in ({MODEL, CLOUD} if cloud else {MODEL}) or type(obj.get("stream", False)) is not bool:
-        raise ValueError("Unsupported model or stream setting")
+    if type(obj) is not dict:
+        raise ClientTextError("La petición no contiene un mensaje de texto.")
+    if obj.get("model") not in ({MODEL, CLOUD} if cloud else {MODEL}):
+        raise ClientTextError("Selecciona de nuevo un modelo disponible.")
     messages = obj.get("messages")
     if not isinstance(messages, list) or not 1 <= len(messages) <= 24:
-        raise ValueError("Invalid message count")
+        raise ClientTextError("Usa un chat con hasta 24 mensajes o abre uno nuevo.")
     safe_messages = []
     for msg in messages:
-        if type(msg) is not dict or msg.get("role") not in ("system", "user", "assistant") or any(msg.get(k) for k in ("tool_calls", "function_call", "images", "attachments")):
-            raise ValueError("Only ordinary text messages are supported")
+        if type(msg) is not dict or msg.get("role") not in ("system", "developer", "user", "assistant") or any(msg.get(k) for k in ("tool_calls", "function_call", "images", "attachments")):
+            raise ClientTextError("Esta ruta solo admite texto, sin resultados de herramientas ni adjuntos.")
+        role = msg["role"]
         content = msg.get("content")
+        if role == "assistant" and (content is None or content == "" or content == []):
+            continue
         if isinstance(content, list):
             if not content or len(content) > 24 or any(
                 not isinstance(part, dict) or part.get("type") not in {"text", "input_text"}
                 or not isinstance(part.get("text"), str)
                 for part in content
             ):
-                raise ValueError("Only ordinary text parts are supported")
+                raise ClientTextError("Quita los adjuntos o bloques no textuales.")
             content = "\n".join(part["text"] for part in content)
-        if not isinstance(content, str) or len(content) > 12000:
-            raise ValueError("Invalid message content")
-        safe_messages.append({"role": msg["role"], "content": content})
-
-    if messages[-1]["role"] != "user":
-        raise ValueError("The final message must be from the user")
-    tokens = obj.get("max_tokens") or obj.get("max_completion_tokens") or 320
+        if not isinstance(content, str) or len(content.encode()) > 12000:
+            raise ClientTextError("Acorta el mensaje de texto y vuelve a enviarlo.")
+        safe_messages.append({"role": "system" if role == "developer" else role, "content": content})
+    if not any(m["role"] == "user" and m["content"].strip() for m in safe_messages):
+        raise ClientTextError("Escribe un mensaje antes de enviar.")
+    tokens = obj.get("max_tokens") or obj.get("max_completion_tokens")
+    tokens = min(tokens, 512) if type(tokens) is int and tokens > 0 else 320
     temp = obj.get("temperature")
-    temp = 0.4 if temp is None else temp
-    if type(tokens) is not int or tokens < 1 or type(temp) not in (int, float) or not 0 <= temp <= 2:
-        raise ValueError("Invalid completion limits")
-    return {"model":obj["model"], "messages":safe_messages, "max_tokens":min(tokens, 512),
-            "temperature":temp, "stream":obj.get("stream", False)}
+    temp = temp if type(temp) in (int, float) and 0 <= temp <= 2 else 0.4
+    # Forward only these fields. Client tools/function declarations, voice and
+    # metadata never reach any provider and cannot enable a tool by this route.
+    return {"model":obj["model"], "messages":safe_messages, "max_tokens":tokens,
+            "temperature":temp, "stream":obj.get("stream") is True}
 
 
 
@@ -134,8 +141,10 @@ class Handler(BaseHTTPRequestHandler):
             if len(data) != size:
                 raise ValueError("Incomplete request")
             body = checked_input(data, getattr(self.server, "cloud", False))
+        except ClientTextError as ex:
+            return self.fail(400, str(ex))
         except (ValueError, TypeError, UnicodeError, OSError):
-            return self.fail(400, "Only bounded text requests are supported")
+            return self.fail(400, "No se pudo leer la petición de texto.")
         if not self.server.slots.acquire(False):
             return self.fail(429, "Tenant is busy")
         started = False

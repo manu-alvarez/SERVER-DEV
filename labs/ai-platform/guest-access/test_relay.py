@@ -62,7 +62,13 @@ class RelayTests(unittest.TestCase):
                 mobile = dict(body, stream=True, messages=[{"role":"user","content":[{"type":"text","text":"Hola"}]}])
                 self.assertIn(b"[DONE]",self.request(a,"POST",relay.PATH_CHAT,mobile)[1])
                 self.assertIn(b"[DONE]",self.request(a,"POST",relay.PATH_CHAT,dict(body,stream=True))[1])
-                for bad in (dict(body,tools=[{'type':'function'}]),dict(body,model="paid"),dict(body,messages=[{"role":"user","content":[{"type":"image"}]}])):
+                ui = dict(mobile, temperature=-1, max_tokens="auto", tool_choice="none", tools=[{"type":"function"}])
+                ui["messages"].append({"role":"assistant","content":None})
+                safe = relay.checked_input(json.dumps(ui))
+                self.assertNotIn("tools", safe)
+                self.assertNotIn("tool_choice", safe)
+                self.assertIn(b"[DONE]",self.request(a,"POST",relay.PATH_CHAT,ui)[1])
+                for bad in (dict(body,model="paid"),dict(body,messages=[{"role":"user","content":[{"type":"image"}]}]),dict(body,messages=[{"role":"tool","content":"unsafe"}])):
                     self.assertEqual(self.request(a,"POST",relay.PATH_CHAT,bad)[0],400)
                 self.assertEqual(self.request(a,"POST",relay.PATH_CHAT,dict(body,messages=["x"*34000]))[0],413)
                 self.assertTrue(h.slots.acquire(False))
