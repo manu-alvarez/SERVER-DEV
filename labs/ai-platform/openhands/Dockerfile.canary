@@ -1,0 +1,14 @@
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS sdk
+COPY requirements-linux-amd64.lock /requirements.lock
+RUN --mount=type=bind,source=wheels,target=/wheels,readonly pip install --no-index --no-cache-dir --no-compile --no-deps --require-hashes --only-binary=:all: --find-links=/wheels -r /requirements.lock && pip check
+USER 10001:10001
+ENV HOME=/tmp OPENHANDS_DISABLE_TELEMETRY=1 LITELLM_LOCAL_MODEL_COST_MAP=True HF_HUB_OFFLINE=1 OPENHANDS_SUPPRESS_BANNER=1 PYTHONDONTWRITEBYTECODE=1
+WORKDIR /tmp
+
+FROM sdk AS fixture
+COPY fixture.py /fixture.py
+ENTRYPOINT ["python","-I","/fixture.py"]
+
+FROM sdk AS canary
+COPY canary.py /canary.py
+ENTRYPOINT ["python","-I","/canary.py"]
