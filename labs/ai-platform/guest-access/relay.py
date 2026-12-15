@@ -41,9 +41,19 @@ def checked_input(raw, cloud=False):
     for msg in messages:
         if type(msg) is not dict or msg.get("role") not in ("system", "user", "assistant") or any(msg.get(k) for k in ("tool_calls", "function_call", "images", "attachments")):
             raise ValueError("Only ordinary text messages are supported")
-        if type(msg.get("content")) is not str or len(msg["content"]) > 12000:
+        content = msg.get("content")
+        if isinstance(content, list):
+            if not content or len(content) > 24 or any(
+                not isinstance(part, dict) or part.get("type") not in {"text", "input_text"}
+                or not isinstance(part.get("text"), str)
+                for part in content
+            ):
+                raise ValueError("Only ordinary text parts are supported")
+            content = "\n".join(part["text"] for part in content)
+        if not isinstance(content, str) or len(content) > 12000:
             raise ValueError("Invalid message content")
-        safe_messages.append({"role": msg["role"], "content": msg["content"]})
+        safe_messages.append({"role": msg["role"], "content": content})
+
     if messages[-1]["role"] != "user":
         raise ValueError("The final message must be from the user")
     tokens = obj.get("max_tokens") or obj.get("max_completion_tokens") or 320

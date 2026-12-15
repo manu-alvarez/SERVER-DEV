@@ -59,6 +59,8 @@ class RelayTests(unittest.TestCase):
                 self.assertEqual(self.request(a,"GET","/secrets")[0],404)
                 body={"model":relay.MODEL,"messages":[{"role":"user","content":"Hola"}]}
                 self.assertEqual(self.request(a,"POST",relay.PATH_CHAT,body)[0],200)
+                mobile = dict(body, stream=True, messages=[{"role":"user","content":[{"type":"text","text":"Hola"}]}])
+                self.assertIn(b"[DONE]",self.request(a,"POST",relay.PATH_CHAT,mobile)[1])
                 self.assertIn(b"[DONE]",self.request(a,"POST",relay.PATH_CHAT,dict(body,stream=True))[1])
                 for bad in (dict(body,tools=[{'type':'function'}]),dict(body,model="paid"),dict(body,messages=[{"role":"user","content":[{"type":"image"}]}])):
                     self.assertEqual(self.request(a,"POST",relay.PATH_CHAT,bad)[0],400)
