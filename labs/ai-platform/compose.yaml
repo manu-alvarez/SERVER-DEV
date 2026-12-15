@@ -19,9 +19,9 @@ services:
     networks: [chat, flows]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/healthz',timeout=3)"]
-      interval: 5s
-      timeout: 4s
-      retries: 12
+      interval: 15s
+      timeout: 15s
+      retries: 4
 
   postgres:
     image: ${LAB_POSTGRES_IMAGE:?Pin the lab image by digest}
