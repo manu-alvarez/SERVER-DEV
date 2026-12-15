@@ -1,0 +1,25 @@
+services:
+  core:
+    image: ghcr.io/tinyhumansai/openhuman-core@sha256:095950ad5bc3345feab89e0eb51402d84f4bc34854c5de7d11235c428b042b7a
+    container_name: ai-suite-openhuman-core
+    command: ["serve"]
+    restart: unless-stopped
+    network_mode: none
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 96
+    mem_limit: 512m
+    cpus: 0.5
+    env_file: [runtime.env]
+    environment:
+      OPENHUMAN_CORE_HOST: 127.0.0.1
+      OPENHUMAN_CORE_PORT: "7788"
+      BACKEND_URL: http://127.0.0.1:9
+      OPENHUMAN_AUTO_UPDATE_RPC_MUTATIONS_ENABLED: "false"
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=32m"]
+    volumes: [state:/home/openhuman/.openhuman]
+volumes:
+  state:
+    name: ai-suite-openhuman-state
