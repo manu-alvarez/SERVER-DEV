@@ -3,6 +3,6 @@ FROM ${CENTINELA_BASE_IMAGE}
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt && mkdir /state && chown 65534:65534 /state
-COPY centinela.py .
+COPY --chmod=0444 centinela.py .
 USER 65534:65534
 CMD ["python", "-B", "/app/centinela.py"]
