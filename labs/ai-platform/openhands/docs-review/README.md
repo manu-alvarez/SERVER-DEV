@@ -10,7 +10,7 @@ MCP, credenciales de usuario, sockets del host ni contexto privado.
 - `relay.py`: pasarela interna con tarea y documento fijos, sin forwarding genérico. Exige
   precio cero y comprobación del coste real, no permite alternativas de pago.
 - `contract.py`: referencia y hash del README e instrucciones. Liquid solicita la lectura; la redacción rota entre dos modelos gratuitos fijados.
-- `editorial_report.py`: notas editoriales sobre esa revisión exacta, usadas únicamente si falla la redacción gratuita, después de la lectura real y rotuladas como revisión local sin generación de un modelo.
+- `editorial_report.py`: notas editoriales sobre esa revisión exacta, usadas si falla la redacción gratuita o se selecciona modo local. Un controlador fijo solicita la lectura cuando el modelo de lectura tampoco está disponible. El SDK sigue ejecutando y verificando la herramienta real; el informe identifica la redacción local.
 - `test_relay.py`: contrato fijo, reconstrucción de mensajes y rechazo de cobro.
 - `run-on-vps.sh`: ejecución puntual y reversible sin reiniciar servicios ni publicar puertos.
 
@@ -33,3 +33,5 @@ sh ./run-on-vps.sh "$(pwd -P)"
 El directorio y sus dos carpetas deben ser transitables por UID 10001, y el
 código y el README deben tener permiso de lectura para este UID. No pongas
 otros archivos, configuraciones ni secretos en el directorio montado.
+
+Para ejecutar sin ningún proveedor ni credencial, usa `OPENHANDS_DOCS_LOCAL_ONLY=1 sh ./run-on-vps.sh "$(pwd -P)"`. No conecta la pasarela a la red de salida.

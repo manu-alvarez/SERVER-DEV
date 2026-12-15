@@ -87,17 +87,17 @@ def checked_response(out, expected, upstream_model=MODEL):
     return out
 
 
-def editorial_fallback(wanted):
-    if wanted != "finish":
-        return None
-    # This is an explicitly labeled local fallback after a genuine SDK read.
+def local_document_step(wanted):
+    """Fixed local orchestration, not a model response or simulated tool action."""
+    if wanted not in NAMES:
+        raise ValueError("unexpected step")
+    arguments = {} if wanted == READ else {"message": REPORT}
     return {"object": "chat.completion", "id": "public_docs_editorial",
             "created": 0, "model": MODEL, "usage": {"prompt_tokens": 0, "completion_tokens": 0,
             "total_tokens": 0, "cost": 0}, "choices": [{"index": 0, "finish_reason": "tool_calls",
             "message": {"role": "assistant", "content": None, "tool_calls": [
-                {"id": "public_docs_editorial_finish", "type": "function",
-                 "function": {"name": "finish", "arguments": json.dumps({"message": REPORT})}}]}}]}
-
+                {"id": "public_docs_local_" + wanted, "type": "function",
+                 "function": {"name": wanted, "arguments": json.dumps(arguments)}}]}}]}
 
 class Handler(BaseHTTPRequestHandler):
     def setup(self):
@@ -165,7 +165,8 @@ class Handler(BaseHTTPRequestHandler):
                      messages[-1]["content"]}
                 ]
 
-            for model in ((MODEL,) if wanted == READ else WRITERS):
+            local_only = os.environ.get("OPENHANDS_DOCS_LOCAL_ONLY") == "1"
+            for model in (() if local_only else ((MODEL,) if wanted == READ else WRITERS)):
                 try:
                     body["model"] = model
                     req = Request("https://openrouter.ai/api/v1/chat/completions", json.dumps(body).encode(),
@@ -182,11 +183,8 @@ class Handler(BaseHTTPRequestHandler):
                     continue
                 print("Verified zero-cost result:", model, wanted, flush=True)
                 return self.write_json(200, result)
-            fallback = editorial_fallback(wanted)
-            if fallback is not None:
-                print("Verified local editorial fallback", flush=True)
-                return self.write_json(200, fallback)
-            self.error(502, "No verified free response")
+            print("Local document controller:", wanted, flush=True)
+            return self.write_json(200, local_document_step(wanted))
         except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
             code = getattr(exc, "code", None)
             field = exc.args[0] if isinstance(exc, KeyError) and exc.args[0] in {

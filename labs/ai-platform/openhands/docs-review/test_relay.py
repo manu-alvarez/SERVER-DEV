@@ -1,7 +1,7 @@
 import copy
 import unittest
 from unittest.mock import patch
-from relay import MODEL, PROMPT, READ, WRITERS, checked_response, editorial_fallback, make_request
+from relay import MODEL, PROMPT, READ, WRITERS, checked_response, local_document_step, make_request
 
 
 class RelayTests(unittest.TestCase):
@@ -72,7 +72,8 @@ class RelayTests(unittest.TestCase):
             checked_response(paid, "finish", WRITERS[0])
         self.assertEqual(checked_response(data, "finish", WRITERS[0])["model"], MODEL)
 
-    def test_editorial_fallback_is_terminal_and_labeled(self):
-        self.assertIsNone(editorial_fallback(READ))
-        fallback = checked_response(editorial_fallback("finish"), "finish")
+    def test_local_controller_runs_one_read_and_labels_report(self):
+        read = checked_response(local_document_step(READ), READ)
+        self.assertEqual(read["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"], "{}")
+        fallback = checked_response(local_document_step("finish"), "finish")
         self.assertIn("sin generaci", str(fallback))
