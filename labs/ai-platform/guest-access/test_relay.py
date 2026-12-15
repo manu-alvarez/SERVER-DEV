@@ -60,7 +60,7 @@ class RelayTests(unittest.TestCase):
                 body={"model":relay.MODEL,"messages":[{"role":"user","content":"Hola"}]}
                 self.assertEqual(self.request(a,"POST",relay.PATH_CHAT,body)[0],200)
                 self.assertIn(b"[DONE]",self.request(a,"POST",relay.PATH_CHAT,dict(body,stream=True))[1])
-                for bad in (dict(body,tools=[]),dict(body,model="paid"),dict(body,messages=[{"role":"user","content":[{"type":"image"}]}])):
+                for bad in (dict(body,tools=[{'type':'function'}]),dict(body,model="paid"),dict(body,messages=[{"role":"user","content":[{"type":"image"}]}])):
                     self.assertEqual(self.request(a,"POST",relay.PATH_CHAT,bad)[0],400)
                 self.assertEqual(self.request(a,"POST",relay.PATH_CHAT,dict(body,messages=["x"*34000]))[0],413)
                 self.assertTrue(h.slots.acquire(False))

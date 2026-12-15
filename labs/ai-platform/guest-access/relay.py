@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import argparse
 import http.client
+from ipaddress import ip_address
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -11,36 +12,48 @@ import socketserver
 from threading import BoundedSemaphore
 
 MODEL = "qwen3.5:4b"
+CLOUD = "suite-cloud-text"
 OLLAMA = ("127.0.0.1", 11434)
 MAX_INPUT = 32768
 MAX_OUTPUT = 2 * 1024 * 1024
 MODELS = {"object": "list", "data": [{"id": MODEL, "object": "model", "created": 0, "owned_by": "local"}]}
+CLOUD_MODEL = {"id": CLOUD, "object": "model", "created": 0, "owned_by": "private-suite"}
+
+
+def model_catalog(cloud):
+    return {"object": "list", "data": [CLOUD_MODEL, *MODELS["data"]]} if cloud else MODELS
+
+
 PATH_CHAT = "/v1/chat/completions"
 PATH_MODELS = "/v1/models"
 
 
-def checked_input(raw):
+def checked_input(raw, cloud=False):
     obj = json.loads(raw)
-    if type(obj) is not dict or set(obj) - {"model", "messages", "stream", "max_tokens", "temperature"}:
-        raise ValueError("Unsupported request fields")
-    if obj.get("model") != MODEL or type(obj.get("stream", False)) is not bool:
+    if type(obj) is not dict or any(obj.get(k) for k in ("tools", "functions", "tool_choice", "function_call")):
+        raise ValueError("Tools are not supported by this route")
+    if obj.get("model") not in ({MODEL, CLOUD} if cloud else {MODEL}) or type(obj.get("stream", False)) is not bool:
         raise ValueError("Unsupported model or stream setting")
     messages = obj.get("messages")
     if not isinstance(messages, list) or not 1 <= len(messages) <= 24:
         raise ValueError("Invalid message count")
+    safe_messages = []
     for msg in messages:
-        if type(msg) is not dict or set(msg) != {"role", "content"} or msg["role"] not in ("system", "user", "assistant"):
+        if type(msg) is not dict or msg.get("role") not in ("system", "user", "assistant") or any(msg.get(k) for k in ("tool_calls", "function_call", "images", "attachments")):
             raise ValueError("Only ordinary text messages are supported")
-        if type(msg["content"]) is not str or len(msg["content"]) > 12000:
+        if type(msg.get("content")) is not str or len(msg["content"]) > 12000:
             raise ValueError("Invalid message content")
+        safe_messages.append({"role": msg["role"], "content": msg["content"]})
     if messages[-1]["role"] != "user":
         raise ValueError("The final message must be from the user")
-    tokens = obj.get("max_tokens", 320)
-    temp = obj.get("temperature", 0.4)
-    if type(tokens) is not int or not 1 <= tokens <= 512 or type(temp) not in (int, float) or not 0 <= temp <= 1:
+    tokens = obj.get("max_tokens") or obj.get("max_completion_tokens") or 320
+    temp = obj.get("temperature")
+    temp = 0.4 if temp is None else temp
+    if type(tokens) is not int or tokens < 1 or type(temp) not in (int, float) or not 0 <= temp <= 2:
         raise ValueError("Invalid completion limits")
-    obj.update(max_tokens=tokens, temperature=temp, stream=obj.get("stream", False))
-    return obj
+    return {"model":obj["model"], "messages":safe_messages, "max_tokens":min(tokens, 512),
+            "temperature":temp, "stream":obj.get("stream", False)}
+
 
 
 class UnixConnection(http.client.HTTPConnection):
@@ -84,19 +97,19 @@ class Handler(BaseHTTPRequestHandler):
         if self.path != PATH_MODELS:
             return self.fail(404, "Unsupported path")
         if not getattr(self.server, "guest", False):
-            return self.send_json(200, MODELS)
+            return self.send_json(200, model_catalog(getattr(self.server, "cloud", False)))
         conn = self.server.connection()
         try:
             conn.request("GET", PATH_MODELS)
             res = conn.getresponse()
             raw = res.read(MAX_INPUT + 1)
-            if res.status != 200 or len(raw) > MAX_INPUT or json.loads(raw) != MODELS:
+            if res.status != 200 or len(raw) > MAX_INPUT or json.loads(raw) != model_catalog(getattr(self.server, "cloud", False)):
                 raise ValueError("Invalid tenant model response")
         except (ValueError, OSError, http.client.HTTPException):
             return self.fail(503, "Tenant model route unavailable")
         finally:
             conn.close()
-        return self.send_json(200, MODELS)
+        return self.send_json(200, model_catalog(getattr(self.server, "cloud", False)))
 
     def do_POST(self):
         if self.path != PATH_CHAT:
@@ -110,7 +123,7 @@ class Handler(BaseHTTPRequestHandler):
             data = self.rfile.read(size)
             if len(data) != size:
                 raise ValueError("Incomplete request")
-            body = checked_input(data)
+            body = checked_input(data, getattr(self.server, "cloud", False))
         except (ValueError, TypeError, UnicodeError, OSError):
             return self.fail(400, "Only bounded text requests are supported")
         if not self.server.slots.acquire(False):
@@ -118,8 +131,15 @@ class Handler(BaseHTTPRequestHandler):
         started = False
         conn = None
         try:
-            conn = self.server.connection()
-            conn.request("POST", PATH_CHAT, json.dumps(body).encode(), {"Content-Type": "application/json"})
+            headers = {"Content-Type": "application/json"}
+            cloud_upstream = getattr(self.server, "cloud_upstream", None)
+            if body["model"] == CLOUD and cloud_upstream:
+                address, token = cloud_upstream
+                conn = http.client.HTTPConnection(address, 8785, timeout=90)
+                headers["Authorization"] = "Bearer " + token
+            else:
+                conn = self.server.connection()
+            conn.request("POST", PATH_CHAT, json.dumps(body).encode(), headers)
             response = conn.getresponse()
             if response.status == 429:
                 return self.fail(429, "Tenant or local model is busy")
@@ -160,7 +180,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def host(path, gid=None):
+def host(path, gid=None, cloud_upstream=None):
     """Parent must be precreated and writable only by trusted host operator."""
     target = Path(path)
     if not target.is_absolute() or target.exists() or target.is_symlink():
@@ -175,6 +195,8 @@ def host(path, gid=None):
             os.chown(target, -1, gid)
             target.chmod(0o660)
         server.connection = lambda: http.client.HTTPConnection(*OLLAMA, timeout=90)
+        server.cloud = bool(cloud_upstream)
+        server.cloud_upstream = cloud_upstream
         server.slots = BoundedSemaphore(1)
         yield server
     finally:
@@ -183,11 +205,12 @@ def host(path, gid=None):
 
 
 @contextmanager
-def guest(path, listen, port):
+def guest(path, listen, port, cloud=False):
     if not Path(path).is_socket():
         raise ValueError("Expected the mounted tenant socket")
     with ThreadingHTTPServer((listen, port), Handler) as server:
         server.guest = True
+        server.cloud = cloud
         server.connection = lambda: UnixConnection(path)
         server.slots = BoundedSemaphore(1)
         yield server
@@ -200,8 +223,16 @@ def main():
     parser.add_argument("--gid", type=int)
     parser.add_argument("--listen", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8791)
+    parser.add_argument("--cloud", action="store_true")
     args = parser.parse_args()
-    context = host(args.socket, args.gid) if args.role == "host" else guest(args.socket, args.listen, args.port)
+    cloud = None
+    if args.cloud and args.role == "host":
+        addr = ip_address(os.environ["CLOUD_ROUTER_ADDRESS"])
+        token = os.environ["ROUTER_CLIENT_TOKEN"]
+        if addr.version != 4 or not addr.is_private or len(token) < 24 or not token.isascii():
+            raise ValueError("An authenticated private cloud endpoint is required")
+        cloud = str(addr), token
+    context = host(args.socket, args.gid, cloud) if args.role == "host" else guest(args.socket, args.listen, args.port, args.cloud)
     with context as server:
         server.serve_forever()
 
