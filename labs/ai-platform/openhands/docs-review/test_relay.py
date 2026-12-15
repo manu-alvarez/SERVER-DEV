@@ -47,3 +47,10 @@ class RelayTests(unittest.TestCase):
             checked_response(copy.deepcopy(data), READ)
         result = checked_response(data, "finish")
         self.assertEqual(result["choices"][0]["message"]["tool_calls"][0]["function"]["name"], "finish")
+
+    def test_truncated_output_is_not_deliverable(self):
+        data = {"model": MODEL, "usage": {"cost": 0}, "choices": [{
+            "finish_reason": "length", "message": {"content": "Hallazgo. " * 20}
+        }]}
+        with self.assertRaisesRegex(ValueError, "truncated_report"):
+            checked_response(data, "finish")

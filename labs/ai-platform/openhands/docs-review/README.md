@@ -16,3 +16,19 @@ MCP, credenciales de usuario, sockets del host ni contexto privado.
 Solo el README público de la revisión fijada sale a OpenRouter. No copiar aquí claves ni
 documentos privados. La clave existente debe estar limitada a cero gasto. Este comando
 entrega una revisión puntual; no habilita todavía una entrada en el panel.
+
+Para repetir, copia este directorio a un directorio dedicado del VPS, crea `data/`
+y descarga únicamente el README del commit de `contract.py`:
+
+```sh
+rev=bd3e789614741d795bdf5e3ed8387ea84f3d8190
+mkdir -p data
+curl --fail --silent --show-error --proto '=https' \
+  "https://raw.githubusercontent.com/manu-alvarez/suite-soporte/$rev/README.md" \
+  -o data/README.md
+sh ./run-on-vps.sh "$(pwd -P)"
+```
+
+El directorio y sus dos carpetas deben ser transitables por UID 10001, y el
+código y el README deben tener permiso de lectura para este UID. No pongas
+otros archivos, configuraciones ni secretos en el directorio montado.
