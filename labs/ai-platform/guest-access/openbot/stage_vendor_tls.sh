@@ -45,6 +45,29 @@ docker create --name "$relay" --pull=never --restart unless-stopped --network "$
 created_container=1
 docker network connect --alias api.openbot.run --alias signal.openbot.run "$private" "$relay"
 docker start "$relay" >/dev/null
-timeout 15 docker exec "$guest" openbot status | grep -Eq 'Account: signed out|Account: signed in'
+# Wait for the process to bind; Docker's start does not imply readiness.
+ready=0
+for attempt in 1 2 3 4 5; do
+  if docker exec "$relay" python -c 'import socket; socket.create_connection(("127.0.0.1",443), 1).close()' 2>/dev/null; then
+    ready=1
+    break
+  fi
+  sleep 1
+done
+if [ "$ready" != 1 ]; then
+  docker logs --tail 8 "$relay" >&2
+  exit 1
+fi
+# Prove validated TLS from the actual guest network; do not initiate authentication.
+for domain in api.openbot.run signal.openbot.run; do
+  code="$(docker exec "$guest" curl --noproxy '*' -sS -I --connect-timeout 4 --max-time 8 -o /dev/null -w '%{http_code}' "https://$domain/")"
+  case "$code" in [1-5][0-9][0-9]) ;; *) exit 1 ;; esac
+  printf '%s: TLS and HTTP %s\n' "$domain" "$code"
+done
+if docker exec "$guest" curl --noproxy '*' -fsS -I --connect-timeout 3 --max-time 5 \
+  --connect-to example.invalid:443:api.openbot.run:443 https://example.invalid/ >/dev/null 2>&1; then
+  echo 'Unexpected destination accepted' >&2
+  exit 1
+fi
 trap - EXIT
 printf 'Restricted TLS relay available: %s\n' "$guest"
