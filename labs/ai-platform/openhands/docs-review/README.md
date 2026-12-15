@@ -35,3 +35,11 @@ código y el README deben tener permiso de lectura para este UID. No pongas
 otros archivos, configuraciones ni secretos en el directorio montado.
 
 Para ejecutar sin ningún proveedor ni credencial, usa `OPENHANDS_DOCS_LOCAL_ONLY=1 sh ./run-on-vps.sh "$(pwd -P)"`. No conecta la pasarela a la red de salida.
+
+## Último informe en el panel
+
+Importa `panel_report.py` como función de tipo Pipe con ID
+`openhands_suite_soporte_informe`, activa solo esta función y déjala no global.
+Solo la cuenta administradora puede consultar su contenido. Devuelve el informe de
+la última ejecución verificada; no dispara otro trabajo ni recibe archivos.
+Para revertir, desactiva únicamente esa función; el trabajo aislado no depende del panel.
