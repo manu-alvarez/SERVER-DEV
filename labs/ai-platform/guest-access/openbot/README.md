@@ -28,6 +28,17 @@ implica que el control remoto o los agentes ya funcionen.
   propietaria, sin acceso a las otras cuentas. Verificar conectividad y
   proveedores por separado antes de publicar Harry y Smith como disponibles.
 
+## Entrega controlada de la autorización
+
+`redeem_guest_claim.py <invitado>` es un paso de operador local, no un
+servicio de Internet ni un enlace listo para enviar. Solo lee una autorización
+con la entrada oculta desde un terminal, comprueba que la instancia no tiene
+sesión y entrega el valor por entrada estándar al cliente oficial. Tras la
+operación compara la identidad observada con el correo autorizado del portal.
+Ante un error no imprime ni almacena el valor, no reintenta y no marca la
+cuenta como vinculada. Usar únicamente con la persona presente y su
+autorización explícita. El endpoint privado de autoservicio no está abierto.
+
 ## Reversión
 
 Retirar solo la pasarela y su red externa dedicada. No reiniciar el agente
