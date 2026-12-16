@@ -1,0 +1,23 @@
+[Unit]
+Description=Central IA private mobile OpenBot account enrollment
+After=docker.service central-ia-guest-verifier.service
+Requires=docker.service central-ia-guest-verifier.service
+
+[Service]
+User=ubuntu
+ExecStart=/usr/bin/python3 -B /home/ubuntu/ai-platform-lab/openbot-vendor-relay-v1/mobile_enroll.py
+TimeoutStopSec=5
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
