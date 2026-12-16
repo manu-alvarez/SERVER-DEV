@@ -37,7 +37,22 @@ sesión y entrega el valor por entrada estándar al cliente oficial. Tras la
 operación compara la identidad observada con el correo autorizado del portal.
 Ante un error no imprime ni almacena el valor, no reintenta y no marca la
 cuenta como vinculada. Usar únicamente con la persona presente y su
-autorización explícita. El endpoint privado de autoservicio no está abierto.
+autorización explícita. Este paso de operador no es necesario para la vía móvil publicada.
+
+## Vinculación desde el móvil
+
+La ruta exacta `/vincular-openbot` existe dentro de cada portal individual.
+El titular inicia sesión en su portal y solicita expresamente el código que
+envía OpenBot. El formulario no acepta correos arbitrarios: usa exclusivamente
+la identidad verificada de ese espacio. El código solo pasa al cliente local
+oficial por entrada estándar; no se registra ni se guarda. El servicio
+distingue cuenta vinculada y servidor en línea. No entrega privilegios de
+servidor ni acceso a otras cuentas.
+
+Se verificaron el aislamiento de la ruta y el flujo con identidades ficticias.
+El envío de un código real y la conexión final desde el navegador requieren la
+acción del titular. Si el servidor no aparece en línea, no se debe pedir de
+nuevo el código sin confirmar su estado.
 
 ## Reversión
 

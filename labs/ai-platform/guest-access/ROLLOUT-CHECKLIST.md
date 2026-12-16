@@ -13,6 +13,7 @@ correos, credenciales ni datos de pruebas privadas.
 - [x] OpenHands: creación de un checklist HTML con el SDK nativo, no edición general de proyectos.
 - [x] Instancia independiente de OpenBot por invitado. Inicio del servicio verificado; vinculación no incluida en este check.
 - [x] Pasarelas de cuenta y señalización de OpenBot verificadas para los dos espacios sin salida previa. Esto no vincula cuentas ni activa WebRTC.
+- [x] Página móvil privada de vinculación publicada en los tres espacios. El titular solicita y verifica el código; las cuentas siguen sin darse por vinculadas hasta comprobar el estado de OpenBot.
 - [x] Instrucciones de acceso enviadas por separado.
 
 ## Pendiente, en orden de entrega
