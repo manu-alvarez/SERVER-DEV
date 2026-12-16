@@ -6,7 +6,26 @@ import sys
 TENANTS = ("arantxa", "jesus", "ruben")
 
 
-def render(addresses):
+def enrollment_location(host):
+    return f"""
+    location = /vincular-openbot {{
+      auth_request /__central_access;
+      client_max_body_size 512;
+      client_body_timeout 5s;
+      client_body_buffer_size 1k;
+      proxy_pass_request_headers off;
+      proxy_set_header Host {host};
+      proxy_set_header Cf-Access-Jwt-Assertion $http_cf_access_jwt_assertion;
+      proxy_set_header Content-Type $http_content_type;
+      proxy_set_header Content-Length $content_length;
+      proxy_set_header Origin $http_origin;
+      proxy_connect_timeout 3s;
+      proxy_read_timeout 60s;
+      proxy_pass http://127.0.0.1:18094;
+    }}"""
+
+
+def render(addresses, enrollment=False):
     if set(addresses) != set(TENANTS):
         raise ValueError("Expected the three configured tenants")
     ips = {name: ip_address(raw) for name, raw in addresses.items()}
@@ -46,7 +65,7 @@ http {
       proxy_set_header Cf-Access-Jwt-Assertion $http_cf_access_jwt_assertion;
       proxy_connect_timeout 2s;
       proxy_read_timeout 6s;
-    }}
+    }}{enrollment_location(host) if enrollment else ""}
     location / {{
       auth_request /__central_access;
       auth_request_set $central_verified $upstream_http_x_central_verified_email;
@@ -71,4 +90,4 @@ http {
 
 
 if __name__ == "__main__":
-    print(render(json.load(sys.stdin)), end="")
+    print(render(json.load(sys.stdin), enrollment=sys.argv[1:] == ["--openbot-enroll"]), end="")
