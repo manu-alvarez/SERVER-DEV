@@ -45,6 +45,14 @@ const { seedDefaultToolSpecs } = require(path.join(root,'backend/dist/services/t
     res.setHeader('Cache-Control','no-store'); return next();
   });
   if (staging) app.use('/_uiep', (req,res,next) => {
+    // Explicit, owner-only laboratory routes. Standard synthetic staging
+    // strips every UIEP_WASM_LAB_* setting, so POST remains disabled (503).
+    if (/^\/api\/console\/engineering\/wasm-lab(?:\/|$)/.test(req.path)) {
+      const allowed = (req.method === 'GET' && req.path === '/api/console/engineering/wasm-lab/status') || (req.method === 'POST' && req.path === '/api/console/engineering/wasm-lab/run');
+      if (!allowed) return res.status(404).json({error:'private_staging_route_disabled'});
+      if (requireStagingAdmin(req,res)) return next();
+      return;
+    }
     if (req.path === '/api/health' || req.path.startsWith('/api/console/')) return next();
     // Legacy spec/profile endpoints are still used by the real UI. They have
     // no tenant-aware contract; expose only to this session's platform admin.

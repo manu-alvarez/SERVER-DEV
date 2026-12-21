@@ -571,6 +571,10 @@ export interface SandboxStatus {
   note: string
 }
 
+export type WasmLabExport = '_start' | 'run' | 'add' | 'calculate'
+export interface WasmLabStatus { available:boolean; reason:string; runtime:string; exports:WasmLabExport[]; busy:boolean; limits:{inputBytes:number;outputBytes:number;linearMemoryBytes:number;fuel:number;guestTimeoutMs:number;bridgeTimeoutMs:number;maxArgs:number;concurrent:number} }
+export interface WasmLabResult {status:string;durationMs:number;exitCode?:number;stdout?:string;stderr?:string;inputBytes:number;inputSha256:string;export:WasmLabExport;argCount:number}
+
 export const api = {
   /* Consola (BFF autenticado) */
   auth: {
@@ -662,6 +666,7 @@ export const api = {
 
   /* Engineering Control Center (M12–M15 — consola) */
   eng: {
+    wasmLab: { status:()=>get<WasmLabStatus>('/api/console/engineering/wasm-lab/status'), run:(input:{module:string;export:WasmLabExport;args:number[];confirm:'run-restricted-wasm'})=>post<WasmLabResult>('/api/console/engineering/wasm-lab/run',input) },
     catalog: () => get<CatalogEntry[]>('/api/console/engineering/catalog'),
     generators: () => get<{ engineVersion: string; generators: GeneratorInfo[] }>('/api/console/engineering/generators'),
     validate: (type: string, input: unknown) =>

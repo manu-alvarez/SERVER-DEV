@@ -61,6 +61,41 @@ class RunnerTests(unittest.TestCase):
         self.assertNotEqual(rc,0)
         self.assertIn(b"exceeds memory limits",err)
 
+    def test_explicit_export_args(self):
+        module = bytes.fromhex("0061736d0100000001070160027f7f017f030201000707010361646400000a09010700200020016a0b")
+        runtime = Path(os.environ["UIEP_WASMTIME"])
+        for args in [(20,22),(-1,43)]:
+            rc,out,_ = run_wasm(module,runtime,"add",args)
+            self.assertEqual((rc,out),(0,b"42\n"))
+        for entry,args in [("--help",()),("_start",(1,)),("add",(2**31,)),("add",(True,)),("add",tuple(range(9)))]:
+            with self.assertRaises(ValueError):
+                run_wasm(module,runtime,entry,args)
+
+    def test_no_environment_or_stdin(self):
+        # environ_sizes_get(0,4): require zero env count and byte count.
+        # fd_read(stdin, iov at 0, count 1, nread at 8): must return EOF or EBADF;
+        # an inherited host stream returning any bytes traps.
+        code = bytes.fromhex("4100410410000440000b41002802000440000b41042802000440000b4100411036020041044101360200410041004101410810011a41082802000440000b")
+        rc,out,err=self.run_guest(code,(("environ_sizes_get",2),("fd_read",4)))
+        self.assertEqual((rc,out,err),(0,b"",b""))
+
+    def test_output_bound(self):
+        # WASIp1 fd_write stdout requests 40kB from zero-filled guest memory.
+        code = bytes.fromhex("41004110360200410441c0b802360200410141004101410810001a")
+        with self.assertRaisesRegex(ValueError,"combined output limit"):
+            self.run_guest(code,(("fd_write",4),))
+
+    def test_runner_timeout_classification(self):
+        import base64, io, json
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+        from runner import bridge_main
+        data={"module":base64.b64encode(fixture(b"")).decode(),"export":"_start","args":[]}
+        stdin=io.TextIOWrapper(io.BytesIO(json.dumps(data).encode())); output=io.StringIO()
+        with patch("sys.stdin",stdin),patch("runner.run_wasm",side_effect=TimeoutError),redirect_stdout(output):
+            self.assertEqual(bridge_main(Path(os.environ["UIEP_WASMTIME"])),0)
+        self.assertEqual(json.loads(output.getvalue())["status"],"timeout")
+
     def test_non_binary_denied(self):
         with self.assertRaises(ValueError):
             run_wasm(b"(module)", Path(os.environ["UIEP_WASMTIME"]))

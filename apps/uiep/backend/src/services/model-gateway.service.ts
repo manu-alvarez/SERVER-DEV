@@ -1,3 +1,4 @@
+import { cloudflarePrivateChat, cloudflarePrivateSettings, CLOUDFLARE_WORKER_ENDPOINT_REF } from './cloudflare-private.service';
 import { API_VERSION, type ModelProfileV1 } from '@uiep/agent-spec';
 import { compatibleChat, compatibleEndpointRef, compatibleSettings, COMPATIBLE_PROVIDERS, isCompatibleProvider } from './openai-compatible.service';
 import { getLatestSpec, saveSpec } from './spec-registry.service';
@@ -17,7 +18,7 @@ import { getLatestSpec, saveSpec } from './spec-registry.service';
  */
 
 /** Proveedores con adaptador implementado en esta fase. */
-export const SUPPORTED_PROFILE_PROVIDERS = ['ollama', ...COMPATIBLE_PROVIDERS] as const;
+export const SUPPORTED_PROFILE_PROVIDERS = ['ollama', ...COMPATIBLE_PROVIDERS, 'cloudflare-workers-ai'] as const;
 
 /** Perfil inicial del gateway, verificado contra el Ollama real del VPS vía
  *  /api/tags (qwen3.5:4b, ctx 262144). El endpoint vive en OLLAMA_BASE_URL del
@@ -122,6 +123,7 @@ export async function providerChat(
   },
 ): Promise<ProviderChatResult> {
   if (opts.signal?.aborted) return { ok: false, error: 'provider_cancelled' };
+  if (profile.spec.provider === 'cloudflare-workers-ai') return cloudflarePrivateChat(profile, opts);
   if (isCompatibleProvider(profile.spec.provider)) return compatibleChat(profile, opts);
   if (profile.spec.provider !== 'ollama') return { ok: false, error: 'unsupported_provider' };
   const deadline = AbortSignal.timeout(opts.timeoutMs ?? 120000);
@@ -191,6 +193,7 @@ export async function providerChat(
  *  null cuando el proveedor no las expone o no está accesible. */
 export async function modelCapabilities(profile: ModelProfileV1, externalSignal?: AbortSignal): Promise<string[] | null> {
   if (externalSignal?.aborted) return null;
+  if (profile.spec.provider === 'cloudflare-workers-ai') return cloudflarePrivateSettings(profile).ok ? ['chat'] : null;
   if (isCompatibleProvider(profile.spec.provider)) {
     const cfg = compatibleSettings(profile);
     return cfg.ok ? ['chat', ...(cfg.settings.tools ? ['tools'] : [])] : null;
@@ -255,7 +258,7 @@ export function describeProfile(profile: ModelProfileV1): ProviderCallDescriptor
   return {
     provider: profile.spec.provider,
     model: profile.spec.model,
-    endpoint: `env:${isCompatibleProvider(profile.spec.provider) ? compatibleEndpointRef(profile.spec.provider) : 'OLLAMA_BASE_URL'}`,
+    endpoint: `env:${profile.spec.provider === 'cloudflare-workers-ai' ? CLOUDFLARE_WORKER_ENDPOINT_REF : isCompatibleProvider(profile.spec.provider) ? compatibleEndpointRef(profile.spec.provider) : 'OLLAMA_BASE_URL'}`,
   };
 }
 
@@ -268,6 +271,10 @@ export interface ProfileHealthResult extends ProviderCallDescriptor {
  *  verificación de que el modelo del perfil está instalado. */
 export async function checkProfileHealth(profile: ModelProfileV1): Promise<ProfileHealthResult> {
   const descriptor = { ...describeProfile(profile) };
+  if (profile.spec.provider === 'cloudflare-workers-ai') {
+    const cfg = cloudflarePrivateSettings(profile);
+    return { ...descriptor, ok: false, detail: cfg.ok ? 'configuración privada válida; conectividad no verificada sin prueba explícita' : cfg.error };
+  }
   if (isCompatibleProvider(profile.spec.provider)) {
     const cfg = compatibleSettings(profile);
     // Configuration health is not proof of actual model availability. A paid
@@ -322,9 +329,9 @@ export async function profileTestCompletion(
   prompt: string = DEFAULT_TEST_PROMPT,
 ): Promise<ProfileTestResult> {
   const descriptor = { ...describeProfile(profile) };
-  if (isCompatibleProvider(profile.spec.provider)) {
+  if (profile.spec.provider === 'cloudflare-workers-ai' || isCompatibleProvider(profile.spec.provider)) {
     const t0 = Date.now();
-    const result = await providerChat(profile, { messages: [{ role: 'user', content: prompt }], numPredict: 8, timeoutMs: 30000 });
+    const result = await providerChat(profile, { messages: [{ role: 'user', content: prompt }], numPredict: profile.spec.provider === 'cloudflare-workers-ai' ? 32 : 8, timeoutMs: 30000 });
     return result.ok ? { ...descriptor, ok: true, text: result.content, latencyMs: Date.now() - t0 } : { ...descriptor, ok: false, error: result.error, latencyMs: Date.now() - t0 };
   }
   try {

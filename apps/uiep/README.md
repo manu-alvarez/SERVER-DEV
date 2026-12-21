@@ -27,7 +27,8 @@ El primer paso de pnpm descarga dependencias públicas si no están en caché; e
 | MV3 y Dives | Plantilla MV3 local de tareas/notas; vista local de captura de pantalla con permiso | No incluye control remoto ni captura de pantalla automática. No certifica Firefox o Safari. |
 | IAM P10 | Credencial de firma dedicada para sesiones IAM, bloqueo de rutas compartidas a cuentas IAM y controles de propiedad | No certifica un servicio público multiusuario; revisar [límite IAM](docs/PRIVATE-IAM-BOUNDARY-P10.md). |
 | Codex CLI local | Diagnóstico sintético de operador, explícito y deshabilitado por defecto; no endpoint HTTP | No es un proveedor API ni se ha verificado inferencia en vivo. Ver [contrato](docs/LOCAL-CODEX-TASK.md). |
-| WASI experimental | Runner separado y acotado, de código fuente portable | No está integrado en el backend ni reemplaza Docker; Wasmtime se obtiene aparte. Ver [experimento](experiments/wasm/README.md). |
+| WASI experimental | Runner acotado y laboratorio de propietario opcional en consola, para un módulo local sometido a límites | Desactivado sin configuración; no reemplaza Docker ni es ejecución general. Wasmtime se obtiene aparte. Ver [guía del laboratorio](docs/WASM-OWNER-LAB.md). |
+| Cloudflare Workers AI P12 | Adaptador de texto y Worker de referencia, desactivados sin configuración y verificación explícitas | Sin endpoint publicado, inferencia real ni cuota gratuita verificada. Ver [contrato y pruebas](experiments/cloudflare-workers-ai/README.md). |
 | Producción | Las fuentes y pruebas quedan versionadas independientemente del despliegue | No es una aprobación de exposición pública del backend, migración de datos reales o ejecución Docker aislada. |
 
 Ver [matriz de cobertura](docs/UIEP-COVERAGE-P5.md) y [contrato UX](docs/VERSIONED-ENGINEERING-UX-P8.md). Los resultados P9 citados por la guía corresponden al candidato original; no son una certificación de producción.

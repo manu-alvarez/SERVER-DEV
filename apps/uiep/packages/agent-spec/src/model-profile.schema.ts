@@ -18,6 +18,7 @@ export const ProviderSchema = z.enum([
   'google-vertex',
   'groq',
   'mistral',
+  'cloudflare-workers-ai',
   'generic-openai-compatible',
 ]);
 

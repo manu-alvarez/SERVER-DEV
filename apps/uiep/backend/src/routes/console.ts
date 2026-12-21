@@ -98,6 +98,7 @@ import {
 } from '../services/execution-orchestrator.service';
 import { runQualityChecks, runProjectQuality } from '../services/quality-engine.service';
 import { sandboxHealth, sandboxConfigured, sandboxInfo, SANDBOX_IMAGE } from '../services/sandbox-client.service';
+import { wasmLabStatus, runWasmLab } from '../services/wasm-lab.service';
 
 /**
  * Control Center BFF (Fase 4) — capa de interfaz con autenticación propia.
@@ -1714,6 +1715,26 @@ export function registerConsoleRoute(app: Express): void {
    * configurado NADA se ejecuta en este proceso. */
 
   let lastReconcileAt = 0;
+
+  // Owner-only standalone WASM experiment. Neither IAM tenant roles nor an
+  // agent/runtime bearer token authorize this operation. Mutations need CSRF.
+  app.get('/api/console/engineering/wasm-lab/status', execLimiter, (req, res) => {
+    if (!guard(res, consoleAuth(req))) return;
+    res.setHeader('Cache-Control', 'no-store');
+    void wasmLabStatus().then(status => res.json(status));
+  });
+  app.post('/api/console/engineering/wasm-lab/run', execLimiter, (req, res) => {
+    if (!guard(res, consoleAuth(req))) return;
+    res.setHeader('Cache-Control', 'no-store');
+    const controller = new AbortController();
+    const cancel = () => { if (!res.writableEnded) controller.abort(); };
+    res.on('close', cancel);
+    void runWasmLab(req.body, controller.signal).then(result => {
+      if (!result.ok) { if (!res.writableEnded && !res.destroyed) res.status(result.status).json({error:result.error}); return; }
+      audit({actor:{kind:'console'},action:'wasm_lab.run',detail:{inputSha256:result.result.inputSha256,inputBytes:result.result.inputBytes,export:result.result.export,argCount:result.result.argCount,status:result.result.status,durationMs:result.result.durationMs}});
+      if (!res.writableEnded && !res.destroyed) res.json(result.result);
+    }).catch(() => { if (!res.writableEnded && !res.destroyed) res.status(500).json({error:'wasm_lab_failed'}); }).finally(() => res.off('close',cancel));
+  });
 
   app.get('/api/console/engineering/sandbox', (req, res) => {
   const _p = engGuard(res, req, 'engineering:read');

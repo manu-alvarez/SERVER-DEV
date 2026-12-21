@@ -67,6 +67,7 @@ const NAV_AVANZADO = [
   { to: '/engineering/export', icon: <ExportIcon sx={{ color: 'text.secondary' }} />, label: 'Ingeniería · Export' },
   { to: '/engineering/despliegues', icon: <DeployIcon sx={{ color: 'text.secondary' }} />, label: 'Ingeniería · Despliegues' },
   { to: '/engineering/admin', icon: <AdminIcon sx={{ color: 'text.secondary' }} />, label: 'Ingeniería · IAM' },
+  { to: '/engineering/wasm-lab', icon: <ExecIcon sx={{ color: 'text.secondary' }} />, label: 'Laboratorio · WASM propietario' },
   { to: '/models', icon: <MemoryIcon sx={{ color: 'text.secondary' }} />, label: 'Modelos' },
   { to: '/tools', icon: <BuildIcon sx={{ color: 'text.secondary' }} />, label: 'Herramientas' },
   { to: '/integrations', icon: <IntegrationsIcon sx={{ color: 'text.secondary' }} />, label: 'Integraciones' },
