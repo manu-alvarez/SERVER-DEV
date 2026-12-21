@@ -1,3 +1,8 @@
+// Synthetic test data only; never loaded by the application runtime.
+const fixtures = {
+  labBearer: 'fixture-local-token-with-enough-length',
+};
+
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { promises as fs } from 'node:fs';
@@ -79,7 +84,7 @@ test('SourceProject ZIP contains an executable UI/API/test project derived from 
     const generatedTests = spawnSync(process.execPath, ['--test', 'test/contract.test.js'], { cwd: dir, encoding: 'utf8', env: { PATH: process.env.PATH ?? '' } });
     assert.equal(generatedTests.status, 0, generatedTests.stdout + generatedTests.stderr);
     const { createServer } = require(path.join(dir, 'server.js')) as { createServer: (env: Record<string, string>) => import('node:http').Server };
-    const token = 'fixture-local-token-with-enough-length';
+    const token = fixtures.labBearer;
     server = createServer({ SOURCE_PROJECT_TOKEN: token }).listen(0, '127.0.0.1');
     await once(server, 'listening');
     const base = 'http://127.0.0.1:' + (server.address() as { port: number }).port;

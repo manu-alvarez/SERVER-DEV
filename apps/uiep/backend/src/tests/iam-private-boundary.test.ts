@@ -1,3 +1,10 @@
+// Synthetic test data only; never loaded by the application runtime.
+const fixtures = {
+  iamSigning: 'fixture-only-iam-secret-v2-abcdefghijklmnopqrstuvwxyz',
+  consolePassword: 'fixture-only-shared-password',
+  runtimeBearer: 'fixture-only-runtime-token',
+};
+
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { test, after } from 'node:test';
@@ -7,8 +14,8 @@ import { createApp } from '../app';
 import { createUser, deleteUser, verifyUserToken, signUserToken, permissionsOf, canSeeTenant, USER_COOKIE_NAME } from '../services/iam.service';
 import type { AddressInfo } from 'node:net';
 
-const secret = 'fixture-only-iam-secret-v2-abcdefghijklmnopqrstuvwxyz';
-const password = 'fixture-only-shared-password';
+const secret = fixtures.iamSigning;
+const password = fixtures.consolePassword;
 const user = { id: 'usr-alice-user', username: 'alice-user', tenantId: 'tenant-alpha', role: 'admin' as const };
 const issue = () => signUserToken(user);
 const forge = (key: string) => {
@@ -46,7 +53,7 @@ test('IAM v2 refuses empty/short secrets, invalid roles and platform account ten
 test('production-like private route boundary: owner auth/CSRF, IAM global-store block, secure session, logout', async () => {
   process.env.UIEP_SESSION_SECRET = secret;
   process.env.UIEP_CONSOLE_PASSWORD = password;
-  process.env.UIEP_RUNTIME_TOKEN = 'fixture-only-runtime-token';
+  process.env.UIEP_RUNTIME_TOKEN = fixtures.runtimeBearer;
   server = createApp({ trustProxy: 'loopback', protectLegacy: true }).listen(0, '127.0.0.1');
   await new Promise<void>((r) => { if (server!.listening) r(); else server!.once('listening', r); });
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;

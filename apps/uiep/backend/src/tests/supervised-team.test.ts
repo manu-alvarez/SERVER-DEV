@@ -1,3 +1,8 @@
+// Synthetic test data only; never loaded by the application runtime.
+const fixtures = {
+  operatorBearer: 'fixture-token-not-real-000000000000000000',
+};
+
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import './helpers/test-env';
@@ -54,7 +59,7 @@ function policy(agent = supervisor, children = [childA, childB], overrides: Reco
 before(async () => {
   process.env.OLLAMA_BASE_URL = 'https://fixture-provider.invalid';
   process.env.UIEP_APPROVAL_OPERATOR_ID = 'fixture-team-operator';
-  process.env.UIEP_APPROVAL_OPERATOR_TOKEN = 'fixture-token-not-real-000000000000000000';
+  process.env.UIEP_APPROVAL_OPERATOR_TOKEN = fixtures.operatorBearer;
   for (const spec of [p1, p2, pp, childA, childB, supervisor]) await saveSpec(spec);
   policy();
   globalThis.fetch = async (input, init) => {

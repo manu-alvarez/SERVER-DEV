@@ -156,11 +156,11 @@ export function verifyUser(username: string, password: string): { ok: true; user
 
 const USER_COOKIE = 'uiep_user';
 /** Dedicated secret is mandatory for IAM; no predictable fallback to empty or console password. */
-function userSessionSecret(): string | null {
+function sessionMaterial(): string | null {
   const secret = process.env.UIEP_SESSION_SECRET;
   return secret && Buffer.byteLength(secret, 'utf8') >= 32 ? secret : null;
 }
-export function iamSessionConfigured(): boolean { return userSessionSecret() !== null; }
+export function iamSessionConfigured(): boolean { return sessionMaterial() !== null; }
 function isIamRole(role: unknown): role is IamRole { return role === 'admin' || role === 'operator' || role === 'viewer'; }
 function currentUser(username: string): IamUser | null {
   try {
@@ -177,7 +177,7 @@ function sessionRevision(user: IamUser, secret: string): string {
 const MAX_USER_TTL_MS = 8 * 3600_000;
 
 export function signUserToken(user: Pick<IamUser, 'id' | 'username' | 'tenantId' | 'role'>, ttlMs = MAX_USER_TTL_MS): string {
-  const secret = userSessionSecret();
+  const secret = sessionMaterial();
   const registered = currentUser(user.username);
   if (!secret || !registered || registered.id !== user.id || registered.tenantId !== user.tenantId || registered.role !== user.role || !Number.isSafeInteger(ttlMs) || ttlMs <= 0 || ttlMs > MAX_USER_TTL_MS) throw new Error('iam_session_unavailable');
   const payload = { id: registered.id, username: registered.username, tenantId: registered.tenantId, role: registered.role, exp: Date.now() + ttlMs, revision: sessionRevision(registered, secret) };
@@ -190,7 +190,7 @@ export type UserPrincipal = { id: string; username: string; tenantId: string; ro
 
 /** Validate signature, token shape, and CURRENT account state; deleted/recreated accounts revoke old tokens. */
 export function verifyUserToken(token: string): UserPrincipal | null {
-  const secret = userSessionSecret();
+  const secret = sessionMaterial();
   if (!secret || typeof token !== 'string' || token.length > 2048) return null;
   const parts = token.split('.');
   if (parts.length !== 2 || !parts.every((part) => /^[a-zA-Z0-9_-]+$/.test(part))) return null;

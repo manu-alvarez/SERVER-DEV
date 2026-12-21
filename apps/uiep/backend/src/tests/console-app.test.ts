@@ -1,3 +1,8 @@
+// Synthetic test data only; never loaded by the application runtime.
+const fixtures = {
+  iamSigning: 'fixture-only-iam-session-secret-000000000',
+};
+
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import type { AddressInfo } from 'node:net';
@@ -378,7 +383,7 @@ test('console deployment health/invoke enforce tenant binding and invalid behavi
     config:{timeoutMs:1000},health:{lastOk:null,lastAt:null,detail:''},versions:[],deployedAt:new Date().toISOString(),updatedAt:new Date().toISOString() }] };
   const original=JSON.stringify(fixture);
   await fs.writeFile(filename,original);
-  process.env.UIEP_SESSION_SECRET = 'fixture-only-iam-session-secret-000000000';
+  process.env.UIEP_SESSION_SECRET = fixtures.iamSigning;
   for (const suffix of ['a','b']) assert.equal((await createUser({ username: `fixture-user-${suffix}`, password: 'fixture-password-valid', tenantId: `tenant-private-${suffix}`, role: 'operator' }, 'test')).ok, true);
   const user = (tenantId:string) => {const username = `fixture-user-${tenantId.slice(-1)}`; return USER_COOKIE_NAME+'='+signUserToken({id:`usr-${username}`,username,tenantId,role:'operator'});};
   const request = (tenantId:string,route:string,method='GET',body?:unknown) => fetch(base+route,{method,headers:{cookie:user(tenantId),'x-uiep-console':'1','content-type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});

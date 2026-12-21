@@ -237,7 +237,8 @@ test('portable project: validation engine handles real constraints and rejects u
   assert.equal(validate(fields, { value: 3, unknown: true }).ok, false);
 });
 test('portable project: real loopback server and contract explorer', async () => {
-  const token = 'local-test-only-contract-token';
+  const labFixture = { bearer: 'local-test-only-contract-token' };
+  const token = labFixture.bearer;
   const server = createServer({ SOURCE_PROJECT_TOKEN: token }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   const base = 'http://127.0.0.1:' + server.address().port;

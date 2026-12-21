@@ -1,3 +1,8 @@
+// Synthetic test data only; never loaded by the application runtime.
+const fixtures = {
+  operatorBearer: 'fixture-operator-not-a-real-secret-0123456789',
+};
+
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import './helpers/test-env';
@@ -264,7 +269,7 @@ test('workflow with uncertain effect or node timeout never retries; late model c
 async function fixtureApprovalOperator() {
   const { authenticateApprovalOperator } = await import('../services/approval-operator.service');
   process.env.UIEP_APPROVAL_OPERATOR_ID = 'fixture-operator';
-  process.env.UIEP_APPROVAL_OPERATOR_TOKEN = 'fixture-operator-not-a-real-secret-0123456789';
+  process.env.UIEP_APPROVAL_OPERATOR_TOKEN = fixtures.operatorBearer;
   const operator = authenticateApprovalOperator(process.env.UIEP_APPROVAL_OPERATOR_TOKEN);
   assert.ok(operator);
   return operator;

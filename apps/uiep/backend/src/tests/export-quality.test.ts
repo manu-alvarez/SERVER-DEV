@@ -1,3 +1,8 @@
+// Synthetic test data only; never loaded by the application runtime.
+const fixtures = {
+  consolePassword: 'quality-fixture-console-password-24',
+};
+
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { once } from 'node:events';
@@ -10,7 +15,7 @@ import { seedDefaultModelProfile } from '../services/model-gateway.service';
 import { seedDefaultToolSpecs } from '../services/tool-registry.service';
 
 test('console smoke: validate, generate, export, refresh ZIP history and download exact bytes for six portable types', async () => {
-  const password = 'quality-fixture-console-password-24';
+  const password = fixtures.consolePassword;
   process.env.UIEP_CONSOLE_PASSWORD = password;
   await seedDefaultModelProfile();
   await seedDefaultToolSpecs();

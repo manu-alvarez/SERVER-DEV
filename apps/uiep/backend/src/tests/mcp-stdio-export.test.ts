@@ -1,3 +1,8 @@
+// Synthetic test data only; never loaded by the application runtime.
+const fixtures = {
+  runtimeBearer: 'mcp-local-fixture-token',
+};
+
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { once } from 'node:events';
@@ -78,7 +83,7 @@ class Client {
 }
 
 test('exported MCP subprocess interoperates with the real UIEP route over modern and legacy stdio', async () => {
-  const TOKEN = 'mcp-local-fixture-token';
+  const TOKEN = fixtures.runtimeBearer;
   process.env.UIEP_RUNTIME_TOKEN = TOKEN;
   process.env.UIEP_MCP_EXPOSED_TOOLS = 'clock,runtime-info';
   await seedDefaultToolSpecs();

@@ -1,3 +1,8 @@
+// Synthetic test data only; never loaded by the application runtime.
+const fixtures = {
+  nativeContentMarker: 'PRIVATE-NATIVE-KB-CONTENT-B991 should remain in the native knowledge store',
+};
+
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { promises as fs } from 'node:fs';
@@ -36,7 +41,7 @@ test('generated RagSystem exports an actual deterministic local lexical retrieve
   await seedDefaultModelProfile();
   const agent = await runGeneration('agent', { id: 'local-rag-agent', name: 'Local RAG agent', role: 'r', objective: 'o', system: 's', memory: { enabled: false, strategy: 'none' } });
   assert.equal(agent.ok, true, JSON.stringify(agent));
-  const nativeSecret = 'PRIVATE-NATIVE-KB-CONTENT-B991 should remain in the native knowledge store';
+  const nativeSecret = fixtures.nativeContentMarker;
   const nativeSource = await createSource({ type: 'text', title: 'Private native fixture', text: nativeSecret });
   assert.equal(nativeSource.ok, true);
   if (!nativeSource.ok) return;

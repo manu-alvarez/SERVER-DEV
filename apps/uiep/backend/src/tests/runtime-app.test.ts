@@ -1,3 +1,8 @@
+// Synthetic test data only; never loaded by the application runtime.
+const fixtures = {
+  operatorBearer: 'fixture-operator-not-real-0123456789',
+};
+
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import type { AddressInfo } from 'node:net';
@@ -300,7 +305,7 @@ test('runtime approval API requires bearer, exact session and batch digest; reco
 
 test('runtime read-only decision requires separate bound operator credential; explicit local execution succeeds once', async () => {
   process.env.UIEP_APPROVAL_OPERATOR_ID = 'fixture-operator';
-  process.env.UIEP_APPROVAL_OPERATOR_TOKEN = 'fixture-operator-not-real-0123456789';
+  process.env.UIEP_APPROVAL_OPERATOR_TOKEN = fixtures.operatorBearer;
   const operatorHeaders = { ...authHeaders, 'x-uiep-approval-token': process.env.UIEP_APPROVAL_OPERATOR_TOKEN };
   const failed = await fetch(base + '/api/runtime/sessions', { method: 'POST', headers: { ...authHeaders, 'x-uiep-approval-token': 'wrong' }, body: JSON.stringify({ agentSpecId: 'approval-agent' }) });
   assert.equal(failed.status, 401);

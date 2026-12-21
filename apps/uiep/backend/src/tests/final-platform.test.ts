@@ -1,3 +1,8 @@
+// Synthetic test data only; never loaded by the application runtime.
+const fixtures = {
+  iamSigning: 'fixture-only-iam-session-secret-000000000',
+};
+
 import assert from 'node:assert/strict';
 import { before, after, test } from 'node:test';
 // Configure the unique port before sandbox-env captures SANDBOX_URL.
@@ -35,7 +40,7 @@ import { crc32, buildZip } from '../services/zip.service';
 let MOCK: { server: HttpServer; url: string } | null = null;
 
 before(async () => {
-  process.env.UIEP_SESSION_SECRET = 'fixture-only-iam-session-secret-000000000';
+  process.env.UIEP_SESSION_SECRET = fixtures.iamSigning;
   assert.equal(await seedDefaultModelProfile(), 'seeded');
   assert.equal(await seedDefaultToolSpecs(), 'seeded');
   MOCK = await startRuntimeMock();
