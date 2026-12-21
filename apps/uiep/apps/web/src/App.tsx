@@ -5,6 +5,7 @@ import Dashboard from './pages/Dashboard'
 import Home from './pages/Home'
 import { AgentEditor, AgentList } from './pages/Agents'
 import Playground from './pages/Playground'
+import Dives from './pages/Dives'
 import Knowledge from './pages/Knowledge'
 import MemoryPage from './pages/Memory'
 import Workflows from './pages/Workflows'
@@ -39,6 +40,7 @@ export default function App(): ReactNode {
           <Route path="/agents/new" element={<AgentEditor specId={null} />} />
           <Route path="/agents/:id/edit" element={<AgentEditorRouter />} />
           <Route path="/playground" element={<Playground />} />
+          <Route path="/dives" element={<Dives />} />
           <Route path="/playground/:sessionId" element={<Playground />} />
           <Route path="/knowledge" element={<Knowledge />} />
           <Route path="/memory" element={<MemoryPage />} />

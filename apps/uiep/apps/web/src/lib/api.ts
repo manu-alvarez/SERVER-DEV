@@ -26,6 +26,18 @@ export class ApiError extends Error {
   }
 }
 
+export async function exportBlob(filename: string): Promise<Blob> {
+  const zip = filename.endsWith('.zip')
+  if (!zip && !filename.endsWith('.export.json')) throw new Error('Formato de exportación desconocido')
+  const response = await fetch(API_BASE + '/api/console/engineering/exports/' + encodeURIComponent(filename), { credentials: 'same-origin' })
+  if (!response.ok) throw new ApiError(response.status, null)
+  const expected = zip ? 'application/zip' : 'application/json'
+  if ((response.headers.get('content-type') ?? '').toLowerCase().split(';')[0].trim() !== expected) {
+    throw new Error('Formato de descarga inesperado')
+  }
+  return response.blob()
+}
+
 async function request<T>(method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { 'content-type': 'application/json' }
   if (method !== 'GET') {
@@ -51,6 +63,14 @@ async function request<T>(method: 'GET' | 'POST' | 'DELETE', path: string, body?
 
 const get = <T,>(path: string) => request<T>('GET', path)
 const post = <T,>(path: string, body?: unknown) => request<T>('POST', path, body)
+
+function engineeringQuery(version?: string, zip = false): string {
+  const params = new URLSearchParams()
+  if (zip) params.set('format', 'zip')
+  if (version) params.set('version', version)
+  const query = params.toString()
+  return query ? '?' + query : ''
+}
 
 /* ── Tipos de la plataforma (contratos reales del backend) ─────────────────── */
 
@@ -90,6 +110,7 @@ export type RunStatus =
   | 'requires_approval'
   | 'failed'
   | 'timeout'
+  | 'cancelled'
   | 'max_iterations_reached'
 
 export interface ToolExecution {
@@ -356,6 +377,7 @@ export interface CatalogEntry {
   capabilities: CapabilityMatrix
   via?: { generator?: string; execution?: string; validation?: string }
   notes?: string
+  portableExport?: 'agent-skill' | 'mcp-stdio' | 'lexical-cli' | 'contract-lab' | 'prompt-renderer' | 'output-harness'
 }
 
 export interface GeneratorInfo {
@@ -365,6 +387,7 @@ export interface GeneratorInfo {
   outStore: 'specs' | 'engineering'
   inputShape: string
   capabilities: CapabilityMatrix | null
+  portableExport?: CatalogEntry['portableExport']
 }
 
 export type EngineeringOutcome = {
@@ -444,6 +467,20 @@ export interface ProjectGraphRef {
 export interface ProjectGraph {
   artifacts: Array<{ ref: string; type: string; dependencies: Array<{ ref: string }> }>
   specRefs: ProjectGraphRef[]
+}
+
+/** El endpoint graph devuelve un recuento y referencias por ref (no los nodos). */
+export interface ProjectGraphReport {
+  id: string
+  artifacts: number
+  internal: { missing: string[]; cycles: string[][]; order: string[] | null; compatIssues: Array<{ from: string; ref: string; reason: string }> }
+  specRefs: Array<{ artifact: string; ref: string; expectedKind: string; found: boolean; kindMatch?: boolean; versionMatch?: boolean | null; registeredVersion?: string }>
+  ok: boolean
+}
+
+export interface ProjectDocument {
+  metadata: { id: string; name: string; version: string }
+  artifacts: ProjectGraph['artifacts']
 }
 
 export interface CompositionArtifactResult {
@@ -547,6 +584,7 @@ export const api = {
   session: (id: string) => get<SessionDetail>(`/api/console/sessions/${id}`),
   runs: () => get<RunSummary[]>('/api/console/runs'),
   run: (id: string) => get<RunRecord>(`/api/console/runs/${id}`),
+  cancelRun: (id: string) => post<{ cancelling: boolean }>(`/api/console/runs/${id}/cancel`),
   createSession: (agentSpecId: string) =>
     post<{ sessionId: string; agentSpecId: string; profileId: string; createdAt: string }>(
       '/api/console/runtime/sessions',
@@ -635,12 +673,13 @@ export const api = {
     generations: (limit = 30) => get<{ count: number; records: GenerationRecord[] }>(`/api/console/engineering/generations?limit=${limit}`),
     generation: (id: string) => get<GenerationRecord>(`/api/console/engineering/generations/${id}`),
     artifacts: () => get<{ count: number; artifacts: ArtifactSummary[] }>('/api/console/engineering/artifacts'),
-    artifact: (kind: string, id: string) => get<ArtifactDetail>(`/api/console/engineering/artifacts/${kind}/${id}`),
+    artifact: (kind: string, id: string, version?: string) => get<ArtifactDetail>(`/api/console/engineering/artifacts/${encodeURIComponent(kind)}/${encodeURIComponent(id)}${engineeringQuery(version)}`),
     artifactLifecycle: (kind: string, id: string, to: string, note?: string) =>
       post<{ ok: boolean; state: string }>(`/api/console/engineering/artifacts/${kind}/${id}/lifecycle`, { to, note }),
     projects: () => get<ProjectSummary[] | { projects: ProjectSummary[] }>('/api/console/engineering/projects'),
-    project: (id: string) => get<Record<string, unknown>>(`/api/console/engineering/projects/${id}`),
-    projectGraph: (id: string) => get<ProjectGraph>(`/api/console/engineering/projects/${id}/graph`),
+    project: (id: string) => get<ProjectDocument>(`/api/console/engineering/projects/${encodeURIComponent(id)}`),
+    projectVersions: (id: string) => get<ProjectSummary[]>(`/api/console/engineering/projects/${encodeURIComponent(id)}/versions`),
+    projectGraph: (id: string) => get<ProjectGraphReport>(`/api/console/engineering/projects/${encodeURIComponent(id)}/graph`),
     projectProvenance: (id: string) => get<Record<string, unknown>>(`/api/console/engineering/projects/${id}/provenance`),
     projectLifecycle: (id: string, to: string, note?: string) =>
       post<{ ok: boolean; state: string }>(`/api/console/engineering/projects/${id}/lifecycle`, { to, note }),
@@ -650,24 +689,31 @@ export const api = {
         project,
       ),
     sandbox: () => get<SandboxStatus>('/api/console/engineering/sandbox'),
-    run: (kind: string, id: string, invocation: Record<string, unknown>) =>
-      post<ExecutionRecord>(`/api/console/engineering/${kind}/${id}/runs`, { invocation }),
+    run: (kind: string, id: string, invocation: Record<string, unknown>, version?: string) =>
+      post<ExecutionRecord>(`/api/console/engineering/${encodeURIComponent(kind)}/${encodeURIComponent(id)}/runs`, { invocation, version }),
     executions: (limit = 30) =>
       get<{ count: number; executions: ExecutionListItem[] }>(`/api/console/engineering/executions?limit=${limit}`),
     execution: (runId: string) => get<ExecutionRecord>(`/api/console/engineering/executions/${runId}`),
     cancelExecution: (runId: string) => post<{ ok: boolean; runId: string }>(`/api/console/engineering/executions/${runId}/cancel`),
     reconcile: () => post<{ ok: boolean; reconciled: string[]; sandboxReachable: boolean }>('/api/console/engineering/executions/reconcile'),
-    quality: (kind: string, id: string, behavior?: { agentSpecId: string; timeoutMs?: number }) =>
-      post<QualityReport>(`/api/console/engineering/quality/${kind}/${id}`, behavior ? { behavior } : {}),
+    quality: (kind: string, id: string, behavior?: { agentSpecId: string; timeoutMs?: number }, version?: string) =>
+      post<QualityReport>(`/api/console/engineering/quality/${encodeURIComponent(kind)}/${encodeURIComponent(id)}`, { behavior, version }),
     projectQuality: (id: string, behavior: boolean) =>
       post<{ ok: true; project: string; reports: Array<QualityReport | { artifact: string; error: string }> }>(
         `/api/console/engineering/projects/${id}/quality`,
         { behavior },
       ),
-    exportProject: (id: string, zip = false) => post<ExportResult>(`/api/console/engineering/projects/${id}/export${zip ? '?format=zip' : ''}`),
-    exportArtifact: (kind: string, id: string, zip = false) => post<ExportResult>(`/api/console/engineering/artifacts/${kind}/${id}/export${zip ? '?format=zip' : ''}`),
+    exportProject: (id: string, zip = false, version?: string) => {
+      const params = new URLSearchParams()
+      if (zip) params.set('format', 'zip')
+      if (version) params.set('version', version)
+      const query = params.toString()
+      return post<ExportResult>(`/api/console/engineering/projects/${encodeURIComponent(id)}/export${query ? '?' + query : ''}`)
+    },
+    exportArtifact: (kind: string, id: string, zip = false, version?: string) => post<ExportResult>(`/api/console/engineering/artifacts/${encodeURIComponent(kind)}/${encodeURIComponent(id)}/export${engineeringQuery(version, zip)}`),
     exportGeneration: (id: string, zip = false) => post<ExportResult>(`/api/console/engineering/generations/${id}/export${zip ? '?format=zip' : ''}`),
     exports: () => get<{ count: number; files: Array<{ filename: string; sizeBytes: number; createdAt: string }> }>('/api/console/engineering/exports'),
+    exportBlob,
     exportFile: (filename: string) => get<unknown>(`/api/console/engineering/exports/${encodeURIComponent(filename)}`),
     iam: {
       me: () => get<{ principal: { username: string; tenantId: string; role: string; via: string }; permissions: string[] }>('/api/console/iam/me'),

@@ -1,151 +1,133 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { Alert, Box, Button, Chip, Divider, LinearProgress, Stack, Tab, Tabs, Typography } from '@mui/material'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Alert, Box, Button, Chip, Divider, LinearProgress, MenuItem, Stack, Tab, Tabs, TextField, Typography } from '@mui/material'
 import RefreshIcon from '@mui/icons-material/RefreshRounded'
-import { api, type ArtifactDetail, type ArtifactSummary, type GenerationRecord, type ProjectSummary } from '../../lib/api'
+import { Link, useSearchParams } from 'react-router-dom'
+import { api, type ArtifactDetail, type ArtifactSummary, type GenerationRecord, type ProjectSummary, type SpecSummary, type SpecDoc } from '../../lib/api'
 import { truncate } from '../../lib/engineering'
+import { allReferences, KIND_TYPES, readGenerationId, readReference, referenceKey, referenceQuery, toOutcomeRef } from '../../lib/engineering-references'
 import { JsonBox, KV, Panel, SectionHeader, StateChip } from './shared'
 
-/**
- * Registry (Misión 15) — artefactos registrados, versiones, procedencia y
- * ciclo de vida REALES (almacén data/engineering + registros de generación).
- */
-
 function LifecycleHistory({ detail }: { detail: ArtifactDetail }): ReactNode {
-  if (!detail.history?.length) {
-    return <Typography variant="caption" color="text.secondary">sin transiciones registradas</Typography>
-  }
-  return (
-    <Stack spacing={0.5}>
-      {detail.history.map((h, i) => (
-        <Typography key={i} variant="caption" color="text.secondary">
-          {h.at.slice(0, 19).replace('T', ' ')} — {h.from} → <b>{h.to}</b> ({h.actor})
-          {h.note ? ` — ${truncate(h.note, 70)}` : ''}
-        </Typography>
-      ))}
-    </Stack>
-  )
+  return detail.history?.length ? <Stack spacing={0.5}>{detail.history.map((h,i)=><Typography key={i} variant="caption" color="text.secondary">
+    {h.at.slice(0,19).replace('T',' ')} — {h.from} → <b>{h.to}</b> ({h.actor}){h.note ? ` — ${truncate(h.note,70)}` : ''}
+  </Typography>)}</Stack> : <Typography variant="caption" color="text.secondary">sin transiciones registradas</Typography>
 }
 
 export default function Registry(): ReactNode {
-  const [tab, setTab] = useState(0)
-  const [artifacts, setArtifacts] = useState<ArtifactSummary[] | null>(null)
-  const [projects, setProjects] = useState<ProjectSummary[] | []>([])
-  const [generations, setGenerations] = useState<GenerationRecord[] | null>(null)
-  const [detail, setDetail] = useState<ArtifactDetail | null>(null)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  const load = useCallback(() => {
-    setLoading(true)
-    setError(null)
-    Promise.all([api.eng.artifacts(), api.eng.projects().catch(() => [] as ProjectSummary[]), api.eng.generations(25).catch(() => ({ records: [] as GenerationRecord[] }))])
-      .then(([a, p, g]) => {
-        setArtifacts(a.artifacts)
-        setProjects(Array.isArray(p) ? p : p.projects ?? [])
-        setGenerations(g.records)
-      })
-      .catch(() => setError('No se pudo cargar el registro de ingeniería.'))
-      .finally(() => setLoading(false))
-  }, [])
-
-  useEffect(load, [load])
-
-  const openDetail = async (a: ArtifactSummary) => {
-    setError(null)
-    try {
-      setDetail(await api.eng.artifact(a.kind, a.id))
-    } catch {
-      setError(`No se pudo cargar el detalle de ${a.id}.`)
+  const [params,setParams]=useSearchParams()
+  const ref=readReference(params), genId=readGenerationId(params)
+  const refKey=ref?referenceKey(ref):''
+  const [tab,setTab]=useState(ref?.kind==='Project'?1:genId&&!ref?2:0)
+  const [artifacts,setArtifacts]=useState<ArtifactSummary[]>([])
+  const [specs,setSpecs]=useState<SpecSummary[]>([])
+  const [projects,setProjects]=useState<ProjectSummary[]>([])
+  const [generations,setGenerations]=useState<GenerationRecord[]>([])
+  const [detail,setDetail]=useState<ArtifactDetail|null>(null)
+  const [specDoc,setSpecDoc]=useState<SpecDoc|null>(null)
+  const [generation,setGeneration]=useState<GenerationRecord|null>(null)
+  const [loading,setLoading]=useState(false)
+  const [loadError,setLoadError]=useState<string|null>(null)
+  const [detailError,setDetailError]=useState<string|null>(null)
+  const [genError,setGenError]=useState<string|null>(null)
+  const refs=useMemo(()=>allReferences(artifacts,specs),[artifacts,specs])
+  const selected=refs.find(r=>referenceKey(r)===refKey)
+  const selectedProject=ref?.kind==='Project'?projects.find(p=>p.id===ref.id&&p.version===ref.version):undefined
+  const load=useCallback(async()=>{
+    setLoading(true);setLoadError(null)
+    const result=await Promise.allSettled([api.eng.artifacts(),api.specs.list(),api.eng.projects(),api.eng.generations(100)] as const)
+    if(result[0].status==='fulfilled')setArtifacts(result[0].value.artifacts)
+    if(result[1].status==='fulfilled')setSpecs(result[1].value)
+    if(result[2].status==='fulfilled'){const p=result[2].value;setProjects(Array.isArray(p)?p:p.projects??[])}
+    if(result[3].status==='fulfilled')setGenerations(result[3].value.records)
+    const failed=result.flatMap((r,i)=>r.status==='rejected'?[['artefactos','specs','proyectos','generaciones'][i]]:[])
+    if(failed.length)setLoadError('No se pudieron cargar: '+failed.join(', ')+'.')
+    setLoading(false)
+  },[])
+  useEffect(()=>{void load()},[load])
+  useEffect(()=>{
+    if(ref?.kind==='Project')setTab(1)
+    else if(refKey)setTab(0)
+    else if(genId)setTab(2)
+  },[refKey,genId,ref?.kind])
+  useEffect(()=>{
+    let active=true;setDetail(null);setSpecDoc(null);setDetailError(null)
+    if(!ref||ref.kind==='Project'||!selected)return
+    if(selected.store==='engineering'){
+      api.eng.artifact(ref.kind,ref.id,ref.version).then(d=>{
+        if(!active)return
+        if(referenceKey(d)!==refKey)throw Error('versión distinta')
+        setDetail(d)
+      }).catch(()=>{if(active)setDetailError('No se pudo cargar exactamente '+refKey+'. No se sustituye por otra versión.')})
+    }else{
+      api.specs.get(ref.id).then(d=>{
+        if(!active)return
+        if(d.kind!==ref.kind||d.metadata.id!==ref.id||d.metadata.version!==ref.version){
+          setDetailError('El endpoint de spec solo devuelve la versión actual. Se conserva la referencia histórica; no se muestra otro documento.')
+        }else setSpecDoc(d)
+      }).catch(()=>{if(active)setDetailError('No se pudo consultar el documento de este spec.')})
     }
-  }
+    return ()=>{active=false}
+  },[refKey,selected?.store])
+  useEffect(()=>{
+    let active=true;setGeneration(null);setGenError(null)
+    if(genId)api.eng.generation(genId).then(g=>{if(active)setGeneration(g)}).catch(()=>{if(active)setGenError('No se pudo recuperar el registro exacto de generación.')})
+    return ()=>{active=false}
+  },[genId])
+  const select=(r:{kind:string;id:string;version:string},g?:string)=>setParams(new URLSearchParams(referenceQuery(r,g)))
+  const selectedVersions=refs.filter(r=>r.kind===ref?.kind&&r.id===ref?.id)
 
-  return (
-    <Panel>
-      <SectionHeader
-        title="Registry de ingeniería"
-        subtitle="Artefactos id@version con procedencia y ciclo de vida auditado; registros de generación con hashes."
-        action={<RefreshIcon onClick={loading ? undefined : load} color={loading ? 'disabled' : 'primary'} sx={{ cursor: loading ? 'default' : 'pointer' }} />}
-      />
-      {loading && <LinearProgress sx={{ mb: 2 }} />}
-      {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
-
-      <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ mb: 2, minHeight: 36 }}>
-        <Tab label={`Artefactos (${artifacts?.length ?? 0})`} />
-        <Tab label={`Proyectos (${projects.length})`} />
-        <Tab label={`Generaciones (${generations?.length ?? 0})`} />
-      </Tabs>
-
-      {tab === 0 && artifacts && (
-        <Stack spacing={1}>
-          {artifacts.length === 0 && <Typography variant="body2" color="text.secondary">Todavía no hay artefactos de ingeniería registrados.</Typography>}
-          {artifacts.map((a) => (
-            <Box key={`${a.kind}/${a.id}`} sx={{ display: 'flex', alignItems: 'center', gap: 1.2, flexWrap: 'wrap' }}>
-              <Button size="small" variant={detail && detail.kind === a.kind && detail.id === a.id ? 'contained' : 'text'} onClick={() => openDetail(a)} sx={{ fontFamily: 'ui-monospace, Menlo, monospace', justifyContent: 'flex-start' }}>
-                {a.kind}/{a.id}
-              </Button>
-              <StateChip kind="lifecycle" state={a.lifecycle} />
-              <Typography variant="caption" color="text.secondary">@{a.version}</Typography>
-            </Box>
-          ))}
-          {detail && (
-            <>
-              <Divider sx={{ my: 1.5 }} />
-              <Stack spacing={1}>
-                <KV k="Documento" v={`${detail.kind}/${detail.id}@${detail.version}`} />
-                <KV k="Ciclo de vida" v={<StateChip kind="lifecycle" state={detail.lifecycle} />} />
-                <KV k="Versiones" v={detail.versions.map((v) => v.version).join(', ')} />
-                <Typography variant="caption" color="text.secondary">Historial de transiciones:</Typography>
-                <LifecycleHistory detail={detail} />
-                <JsonBox data={detail.document} max={340} />
-              </Stack>
-            </>
-          )}
+  return <Panel>
+    <SectionHeader title="Registry de ingeniería" subtitle="Selecciona una versión registrada, consulta su evidencia y abre acciones sin copiar identificadores." action={<Button size="small" startIcon={<RefreshIcon/>} disabled={loading} onClick={load}>Actualizar</Button>}/>
+    {loading&&<LinearProgress sx={{mb:2}}/>}
+    {loadError&&<Alert severity="error" sx={{mb:2}}>{loadError}</Alert>}
+    <Tabs value={tab} onChange={(_,v)=>setTab(v)} sx={{mb:2,minHeight:36}}>
+      <Tab label={`Artefactos y specs (${refs.length})`}/><Tab label={`Proyectos (${projects.length})`}/><Tab label={`Generaciones (${generations.length})`}/>
+    </Tabs>
+    {tab===0&&<Stack spacing={1}>
+      {!loading&&!refs.length&&<Typography variant="body2" color="text.secondary">Todavía no hay referencias registradas.</Typography>}
+      {refs.map(r=><Box key={referenceKey(r)} sx={{display:'flex',gap:1,alignItems:'center',flexWrap:'wrap'}}>
+        <Button size="small" variant={refKey===referenceKey(r)?'contained':'text'} onClick={()=>select(r)} sx={{justifyContent:'flex-start'}}>{referenceKey(r)}</Button>
+        <Chip size="small" variant="outlined" label={r.store==='specs'?'spec runtime':'artefacto'}/>
+      </Box>)}
+      {ref&&ref.kind!=='Project'&&<><Divider/><KV k="Referencia exacta" v={refKey}/>
+        {!loading&&!selected&&<Alert severity="warning">La referencia solicitada no aparece en el registro. No se usa otra versión.</Alert>}
+        {selectedVersions.length>0&&<TextField size="small" select label="Versión registrada" value={ref.version} onChange={e=>select({...ref,version:e.target.value})}>
+          {!selectedVersions.some(r=>r.version===ref.version)&&<MenuItem value={ref.version} disabled>{ref.version} (no encontrada)</MenuItem>}
+          {selectedVersions.map(r=><MenuItem key={r.version} value={r.version}>{r.version}</MenuItem>)}
+        </TextField>}
+        {detailError&&<Alert severity="warning">{detailError}</Alert>}
+        {selected&&<Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+          {selected.store==='engineering'&&<><Button component={Link} to={'/engineering/export'+referenceQuery(selected,genId??undefined)}>Exportar versión</Button>
+          <Button component={Link} to={'/engineering/calidad'+referenceQuery(selected,genId??undefined)}>Calidad</Button></>}
+          {KIND_TYPES[selected.kind]&&<Button component={Link} to={'/engineering/compositor'+referenceQuery(selected,genId??undefined)}>Añadir a composición</Button>}
+        </Stack>}
+        {detail&&<><KV k="Ciclo de vida (identidad, no versión)" v={<StateChip kind="lifecycle" state={detail.lifecycle}/>}/><LifecycleHistory detail={detail}/><JsonBox data={detail.document} max={340}/></>}
+        {specDoc&&<JsonBox data={specDoc} max={340}/>}
+      </>}
+    </Stack>}
+    {tab===1&&<Stack spacing={1}>
+      {!loading&&!projects.length&&<Typography variant="body2" color="text.secondary">Sin proyectos UES registrados.</Typography>}
+      {projects.filter(p=>p.version).map(p=><Stack key={p.id+'@'+p.version} direction="row" spacing={1} alignItems="center" flexWrap="wrap">
+        <Button size="small" variant={selectedProject===p?'contained':'text'} onClick={()=>select({kind:'Project',id:p.id,version:p.version!})}>{p.id}@{p.version}</Button>
+        <StateChip kind="lifecycle" state={p.lifecycle}/>{p.artifacts!==undefined&&<Chip size="small" label={p.artifacts+' artefactos'}/>}
+      </Stack>)}
+      {ref?.kind==='Project'&&<><Divider/><KV k="Proyecto exacto" v={refKey}/>
+        {selectedProject?<Stack direction="row" flexWrap="wrap" useFlexGap spacing={1}><Button component={Link} to={'/engineering/export'+referenceQuery(ref)}>Exportar versión</Button><Button component={Link} to={'/engineering/compositor'+referenceQuery(ref)}>Ver grafo si es la versión actual</Button></Stack>:<Alert severity="warning">Proyecto/version no encontrado.</Alert>}
+      </>}
+    </Stack>}
+    {tab===2&&<Stack spacing={1}>
+      {!loading&&!generations.length&&<Typography variant="body2" color="text.secondary">Sin generaciones registradas.</Typography>}
+      {generations.map(g=><Box key={g.id} sx={{p:1,border:'1px solid',borderColor:'divider',borderRadius:1}}>
+        <Stack direction="row" useFlexGap flexWrap="wrap" spacing={1} alignItems="center">
+          <Button size="small" onClick={()=>setParams({generationId:g.id})}>{g.id}</Button><Chip size="small" label={g.type}/><Chip size="small" label={g.status} color={g.status==='succeeded'?'success':'error'}/>
+          {g.outcome&&(()=>{const o=toOutcomeRef(g.outcome);return o?<Button size="small" onClick={()=>select(o,g.id)}>{referenceKey(o)}</Button>:null})()}
         </Stack>
-      )}
-
-      {tab === 0 && artifacts === null && !loading && <Typography variant="body2" color="text.secondary">Cargando…</Typography>}
-
-      {tab === 1 && (
-        <Stack spacing={1}>
-          {projects.length === 0 && <Typography variant="body2" color="text.secondary">Sin proyectos UES registrados todavía.</Typography>}
-          {projects.map((p) => (
-            <Stack key={p.id} direction="row" spacing={1.5} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
-              <Typography variant="body2" sx={{ fontFamily: 'ui-monospace, Menlo, monospace' }}>{p.id}</Typography>
-              {p.version && <Typography variant="caption" color="text.secondary">@{p.version}</Typography>}
-              {p.artifacts !== undefined && <Chip size="small" label={`${p.artifacts} artefactos`} variant="outlined" sx={{ fontSize: 11 }} />}
-              <StateChip kind="lifecycle" state={p.lifecycle} />
-            </Stack>
-          ))}
-        </Stack>
-      )}
-
-      {tab === 2 && generations && (
-        <Stack spacing={1}>
-          {generations.length === 0 && <Typography variant="body2" color="text.secondary">Sin generaciones registradas.</Typography>}
-          {generations.map((g) => (
-            <Box key={g.id} sx={{ p: 1, border: '1px solid', borderColor: 'divider', borderRadius: 1.5 }}>
-              <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
-                <Typography variant="body2" sx={{ fontFamily: 'ui-monospace, Menlo, monospace' }}>{g.id}</Typography>
-                <Chip size="small" label={g.type} variant="outlined" sx={{ fontSize: 11 }} />
-                <Chip size="small" label={g.status} color={g.status === 'succeeded' ? 'success' : 'error'} sx={{ fontSize: 11 }} />
-                {g.outcome && (
-                  <Typography variant="caption" color="text.secondary">
-                    → {g.outcome.specKind ?? g.outcome.artifactKind} {g.outcome.id}@{g.outcome.version}{g.outcome.store === 'specs' ? ' (ejecutable)' : ''}
-                  </Typography>
-                )}
-                <Typography variant="caption" color="text.disabled" sx={{ ml: 'auto' }}>
-                  {g.durationMs} ms
-                </Typography>
-              </Stack>
-              {g.warnings && g.warnings.length > 0 && (
-                <Typography variant="caption" color="warning.main" sx={{ display: 'block', mt: 0.5 }}>
-                  {g.warnings[0]}
-                </Typography>
-              )}
-            </Box>
-          ))}
-        </Stack>
-      )}
-    </Panel>
-  )
+        {g.warnings?.[0]&&<Typography variant="caption" color="warning.main">{g.warnings[0]}</Typography>}
+      </Box>)}
+    </Stack>}
+    {genError&&<Alert severity="warning">{genError}</Alert>}
+    {generation&&<Stack spacing={1} sx={{mt:2}}><Divider/><KV k="Generación exacta" v={generation.id}/><KV k="Entrada SHA-256" v={generation.inputHash}/><KV k="Salida SHA-256" v={generation.outputHash??'no disponible'}/>
+      <Button component={Link} to={'/engineering/export?'+new URLSearchParams({generationId:generation.id})}>Exportar registro de generación</Button>
+      <JsonBox data={generation} max={260}/></Stack>}
+  </Panel>
 }

@@ -70,6 +70,11 @@ test('catálogo de generadores vía HTTP y detalle por tipo', async () => {
   const detail = (await (await consoleFetch('/api/console/engineering/generators/multi-agent-system')).json()) as { type: string; capabilities: { generator: boolean } };
   assert.equal(detail.type, 'multi-agent-system');
   assert.equal(detail.capabilities.generator, true);
+  const source = await (await consoleFetch('/api/console/engineering/generators/source-project')).json() as { docKind: string; capabilities: { generator: boolean; execution: boolean } };
+  assert.equal(source.docKind, 'SourceProject');
+  assert.equal(source.capabilities.generator, true);
+  assert.equal(source.capabilities.execution, false);
+
   const miss = await consoleFetch('/api/console/engineering/generators/no-existe');
   assert.equal(miss.status, 404);
 });

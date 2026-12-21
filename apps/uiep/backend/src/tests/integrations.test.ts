@@ -47,7 +47,15 @@ before(async () => {
   TOKEN = ['runtime', 'token-int-tests-09'].join('-');
   process.env.UIEP_RUNTIME_TOKEN = TOKEN;
   process.env.UIEP_CONSOLE_PASSWORD = CONSOLE_PASSWORD;
-  process.env.INTEGRATION_SECRET_TEST = SECRET; // la env REFERENCIADA por la integración
+  process.env.UIEP_CONNECTOR_SECRET_TEST = SECRET;
+  process.env.UIEP_CONNECTOR_SECRET_SELF = TOKEN;
+  const trustedPrivateAddresses = ['127.0.0.1'];
+  process.env.UIEP_CONNECTOR_POLICY_JSON = JSON.stringify({
+    'int-echo': { baseUrl: mock.url, trustedPrivateAddresses, auth: { type: 'bearer', secretEnv: 'UIEP_CONNECTOR_SECRET_TEST' }, routes: [{ path: '/api/tags', methods: ['GET'] }, { path: '/secure-echo', methods: ['POST'] }, { path: '/echo', methods: ['POST'] }] },
+    'int-header': { baseUrl: mock.url, trustedPrivateAddresses, auth: { type: 'header', secretEnv: 'UIEP_CONNECTOR_SECRET_TEST', headerName: 'x-api-key' }, routes: [{ path: '/secure-echo', methods: ['POST'] }] },
+    'int-fail': { baseUrl: mock.url, trustedPrivateAddresses, auth: { type: 'none' }, routes: [{ path: '/fail-always', methods: ['GET'] }] },
+    'int-mcp-self': { baseUrl: SELF + '/api/mcp-server', trustedPrivateAddresses, auth: { type: 'bearer', secretEnv: 'UIEP_CONNECTOR_SECRET_SELF' }, routes: [{ path: '/api/mcp-server', methods: ['POST'] }] },
+  }); // la env REFERENCIADA por la integración
   await saveSpec(PROFILE);
   // semillas de tools (el allowlist del MCP server las expone)
   const { CLOCK_TOOL_SEED, RUNTIME_INFO_TOOL_SEED } = await import('../services/tool-registry.service');
@@ -67,7 +75,7 @@ test('integraciones: alta con auth por referencia; el VALOR del secreto nunca ap
     apiVersion: API_VERSION,
     kind: 'Integration',
     metadata: { id: 'int-echo', name: 'Echo API de prueba', version: '1.0.0' },
-    spec: { type: 'http-api', baseUrl: mock.url, auth: { type: 'bearer', secretEnv: 'INTEGRATION_SECRET_TEST' }, healthPath: '/api/tags', headers: {} },
+    spec: { type: 'http-api', baseUrl: mock.url, auth: { type: 'bearer', secretEnv: 'UIEP_CONNECTOR_SECRET_TEST' }, healthPath: '/api/tags', headers: {} },
   };
   const r = await bearer('/api/workflows-integrations-placeholder', { method: 'POST' }).catch(() => null); // noop de forma
   void r;
@@ -76,7 +84,7 @@ test('integraciones: alta con auth por referencia; el VALOR del secreto nunca ap
   assert.equal(saved.status, 201);
   const raw = await fetch(SELF + '/api/specs/int-echo').then((x) => x.text());
   assert.ok(!raw.includes(SECRET), 'el valor del secreto jamás se persiste ni se sirve');
-  assert.ok(raw.includes('INTEGRATION_SECRET_TEST'), 'la REFERENCIA (nombre de env) sí viaja en el spec');
+  assert.ok(raw.includes('UIEP_CONNECTOR_SECRET_TEST'), 'la REFERENCIA (nombre de env) sí viaja en el spec');
 });
 
 test('integraciones: health check real contra el proveedor', async () => {
@@ -92,7 +100,7 @@ test('conector: llamada con auth inyectada desde la env (bearer + header)', asyn
     apiVersion: API_VERSION,
     kind: 'Integration',
     metadata: { id: 'int-header', name: 'Header API', version: '1.0.0' },
-    spec: { type: 'http-api', baseUrl: mock.url, auth: { type: 'header', secretEnv: 'INTEGRATION_SECRET_TEST', headerName: 'x-api-key' }, healthPath: '/api/tags', headers: {} },
+    spec: { type: 'http-api', baseUrl: mock.url, auth: { type: 'header', secretEnv: 'UIEP_CONNECTOR_SECRET_TEST', headerName: 'x-api-key' }, healthPath: '/api/tags', headers: {} },
   };
   await saveSpec(headerSpec);
 
@@ -100,12 +108,12 @@ test('conector: llamada con auth inyectada desde la env (bearer + header)', asyn
   const r1 = await callIntegration(bearerSpec, { method: 'POST', path: '/secure-echo', body: { dato: 'x' } });
   assert.equal(r1.ok, true);
   const parsed1 = JSON.parse(r1.body ?? '{}') as { auth: string | null };
-  assert.equal(parsed1.auth, `Bearer ${SECRET}`, 'Bearer inyectado desde la env referenciada');
+  assert.equal(parsed1.auth, 'Bearer [redacted]', 'Bearer inyectado y redacción de la respuesta reflejada');
 
   const headerSpecResolved = (await getIntegration('int-header'))!;
   const r2 = await callIntegration(headerSpecResolved, { method: 'POST', path: '/secure-echo', body: {} });
   const parsed2 = JSON.parse(r2.body ?? '{}') as { apiKey: string | null };
-  assert.equal(parsed2.apiKey, SECRET, 'cabecera custom inyectada desde la env');
+  assert.equal(parsed2.apiKey, '[redacted]', 'cabecera custom inyectada y redacción de la respuesta reflejada');
 });
 
 test('conector: circuit breaker — fallos consecutivos abren el circuito (fallo explícito rápido)', async () => {
@@ -161,7 +169,7 @@ test('mcp client→server: round-trip completo (descubrir + llamar a sí mismo c
     apiVersion: API_VERSION,
     kind: 'Integration',
     metadata: { id: 'int-mcp-self', name: 'MCP de UIEP (self)', version: '1.0.0' },
-    spec: { type: 'mcp-server', baseUrl: SELF + '/api/mcp-server', auth: { type: 'bearer', secretEnv: 'UIEP_RUNTIME_TOKEN' }, healthPath: '/api/mcp-server', headers: {} },
+    spec: { type: 'mcp-server', baseUrl: SELF + '/api/mcp-server', auth: { type: 'bearer', secretEnv: 'UIEP_CONNECTOR_SECRET_SELF' }, healthPath: '/api/mcp-server', headers: {} },
   };
   await saveSpec(selfMcp);
   const spec = (await getIntegration('int-mcp-self'))!;

@@ -68,6 +68,8 @@ export interface ToolContext {
   agentSpecId: string
   sessionId: string
   executionId: string
+  toolCallId?: string
+  signal?: AbortSignal
   input: string
   memoryEnabled: boolean
 }
@@ -103,7 +105,7 @@ const ASYNC_ADAPTERS: Record<string, (input: Record<string, unknown>, ctx: ToolC
   'http-call': (parsed, ctx, tool) =>
     (async () => {
       const { getIntegration, callIntegration } = await import('./integration.service');
-      const { idempotencyKey, lookupIdempotent, recordIdempotent } = await import('./reliability.service');
+      const { idempotencyKey } = await import('./reliability.service');
       const { audit, recordMetric } = await import('./observability.service');
       const config = tool.spec.execution.config ?? {};
       const integrationId = config.integrationId ?? '';
@@ -116,29 +118,18 @@ const ASYNC_ADAPTERS: Record<string, (input: Record<string, unknown>, ctx: ToolC
         return { ok: false, error: 'invalid_method', detail: method };
       }
       const body = method === 'GET' ? undefined : { input: ctx.input, ...parsed };
-      // Fase 8 — IDEMPOTENCIA: clave determinista (integración+método+path+
-      // hash del body). Un resultado COMPLETADO se REPRODUCE sin repetir el
-      // efecto externo (el escenario de la reanudación de workflows); un
-      // resultado INCERTO (fallo de red tras enviar) se re-ejecuta con aviso
-      // explícito — nunca se simula un éxito.
-      const key = idempotencyKey({ integrationId, method, path: config.path, body });
-      const prior = await lookupIdempotent(key);
-      if (prior?.outcome === 'completed') {
-        audit({ actor: { kind: 'agent', id: ctx.agentSpecId }, action: 'integration.call.replayed', correlation: { integrationId, agentRunId: ctx.executionId, toolName: tool.metadata.id }, detail: { key } });
-        return { ok: true, result: { status: prior.result?.status ?? 200, body: (prior.result?.body ?? '').slice(0, 4000), durationMs: 0, idempotentReplay: true } };
+      // Never replay old global completed results across unrelated executions.
+      // An old uncertain HTTP operation remains blocked after migration.
+      const { legacyHttpEffectUncertain } = await import('./effect-ledger.service');
+      if (await legacyHttpEffectUncertain(idempotencyKey({ integrationId, method, path: config.path, body }))) {
+        return { ok: false, error: 'legacy_effect_uncertain' };
       }
-      const r = await callIntegration(spec, { method, path: config.path, body });
+      const r = await callIntegration(spec, { method, path: config.path, body, signal: ctx.signal });
       recordMetric('tool', tool.metadata.id, { ok: r.ok, latencyMs: r.durationMs, error: r.error });
       audit({ actor: { kind: 'agent', id: ctx.agentSpecId }, action: 'integration.call', correlation: { integrationId, agentRunId: ctx.executionId, toolName: tool.metadata.id }, detail: { method, path: config.path ?? '', status: r.status, ok: r.ok } });
       if (!r.ok) {
-        // Fallo de RED (sin status) tras haber enviado → resultado INCIERTO:
-        // el efecto pudo llegar; NO se cachea como completado.
-        if (r.error?.startsWith('connector_error') && r.status === undefined) {
-          await recordIdempotent(key, 'uncertain');
-        }
         return { ok: false, error: r.error ?? 'connector_failed', detail: `status=${r.status ?? '-'} ${r.durationMs}ms` };
       }
-      await recordIdempotent(key, 'completed', { status: r.status, body: r.body });
       return { ok: true, result: { status: r.status, body: (r.body ?? '').slice(0, 4000), durationMs: r.durationMs } };
     })(),
   // Fase 7 — cliente MCP: descubre/ejecuta herramientas del servidor MCP de
@@ -159,7 +150,7 @@ const ASYNC_ADAPTERS: Record<string, (input: Record<string, unknown>, ctx: ToolC
       if (!toolName) {
         return { ok: false, error: 'missing_mcp_tool', detail: 'falta mcpTool en la config de la tool' };
       }
-      const r = await mcpCallTool(spec, toolName, Object.keys(parsed).length > 0 ? parsed : { input: ctx.input });
+      const r = await mcpCallTool(spec, toolName, Object.keys(parsed).length > 0 ? parsed : { input: ctx.input }, ctx.signal);
       if (!r.ok) {
         return { ok: false, error: r.error ?? 'mcp_call_failed', detail: r.content?.slice(0, 500) };
       }
@@ -187,17 +178,18 @@ export function validateToolArguments(tool: ToolSpecV1, input: unknown): ToolExe
 /** Ejecución con contexto (Fase 5.1): async adapters para efectos
  *  controlados (memoria); el resto usa la vía pura sincrónica. */
 export async function executeTool(tool: ToolSpecV1, input: unknown, ctx: ToolContext): Promise<ToolExecutionResult> {
+  if (ctx.signal?.aborted) return { ok: false, error: 'tool_cancelled_before_dispatch' };
   const parsed = validateToolInput(tool.spec.inputSchema, input);
   if (!parsed.ok) {
     return { ok: false, error: 'invalid_input', detail: JSON.stringify(parsed.errors) };
   }
   const asyncAdapter = ASYNC_ADAPTERS[tool.spec.execution.adapter];
   if (asyncAdapter) {
-    try {
-      return await asyncAdapter(parsed.value, ctx, tool);
-    } catch (err) {
-      return { ok: false, error: 'adapter_error', detail: (err as Error).message };
+    if (tool.spec.execution.adapter === 'memory-write' && !ctx.memoryEnabled) {
+      return { ok: false, error: 'memory_write_memory_disabled' };
     }
+    const { executeEffectOnce } = await import('./effect-ledger.service');
+    return executeEffectOnce(tool, parsed.value, ctx, () => asyncAdapter(parsed.value, ctx, tool));
   }
   return validateToolArguments(tool, input);
 }

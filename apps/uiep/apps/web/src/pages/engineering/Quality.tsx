@@ -1,165 +1,109 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { Alert, Button, Checkbox, FormControl, FormControlLabel, InputLabel, LinearProgress, MenuItem, Select, Stack, TextField, Typography } from '@mui/material'
+import { useEffect, useState, type ReactNode } from 'react'
+import { useSearchParams } from 'react-router-dom'
+import { Alert, Button, Checkbox, Chip, FormControlLabel, LinearProgress, MenuItem, Stack, TextField, Typography } from '@mui/material'
 import CheckIcon from '@mui/icons-material/VerifiedOutlined'
-import { api, type ArtifactSummary, type ProjectSummary, type QualityReport } from '../../lib/api'
-import { JsonBox, Panel, SectionHeader, StateChip } from './shared'
-
-/**
- * Quality Center (Misión 15) — evaluaciones REALES vía Quality Engine:
- * informe en 4 dimensiones (schema/referencias/seguridad/comportamiento)
- * por artefacto, y calidad por lotes de un proyecto UES completo.
- */
+import { api, type ArtifactSummary, type ExecutionRecord, type ProjectSummary, type QualityReport, type SandboxStatus, type SpecSummary } from '../../lib/api'
+import { compareVersion } from '../../lib/engineering-references'
+import { JsonBox, Panel, SectionHeader } from './shared'
+import { allowed, artifactFromQuery, artifactRef, behaviorEvidence, behaviorKind, sandboxReady, latestAgents } from './execution-preflight'
 
 export default function Quality(): ReactNode {
+  const [query] = useSearchParams()
   const [artifacts, setArtifacts] = useState<ArtifactSummary[]>([])
   const [projects, setProjects] = useState<ProjectSummary[]>([])
-  const [kind, setKind] = useState('')
-  const [id, setId] = useState('')
-  const [behavior, setBehavior] = useState(true)
+  const [agents, setAgents] = useState<SpecSummary[]>([])
+  const [permissions, setPermissions] = useState<string[] | null>(null)
+  const [sandbox, setSandbox] = useState<SandboxStatus | null>(null)
+  const [ref, setRef] = useState(() => artifactFromQuery(query))
+  const [behavior, setBehavior] = useState(false)
   const [agentSpecId, setAgentSpecId] = useState('')
   const [report, setReport] = useState<QualityReport | null>(null)
+  const [run, setRun] = useState<ExecutionRecord | null>(null)
   const [projectReport, setProjectReport] = useState<Array<QualityReport | { artifact: string; error: string }> | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<string[]>([])
+  const failed = (label: string) => setLoadError(prev => [...prev, label])
 
-  const load = useCallback(() => {
-    api.eng
-      .artifacts()
-      .then((r) => setArtifacts(r.artifacts))
-      .catch(() => setArtifacts([]))
-    api.eng
-      .projects()
-      .then((r) => setProjects(Array.isArray(r) ? r : r.projects ?? []))
-      .catch(() => setProjects([]))
+  useEffect(() => {
+    api.eng.artifacts().then(r => setArtifacts(r.artifacts)).catch(() => failed('artefactos'))
+    api.eng.projects().then(r => setProjects(Array.isArray(r) ? r : r.projects ?? [])).catch(() => failed('proyectos'))
+    api.specs.list().then(r => setAgents(latestAgents(r))).catch(() => failed('agentes'))
+    api.eng.iam.me().then(r => setPermissions(r.permissions)).catch(() => failed('permisos'))
+    api.eng.sandbox().then(setSandbox).catch(() => failed('sandbox'))
   }, [])
-
-  useEffect(load, [load])
-
+  const chosen = artifacts.find(a => artifactRef(a) === ref)
+  const canWrite = allowed(permissions, 'engineering:write')
+  const canBehavior = behaviorKind(chosen?.kind) && sandboxReady(sandbox) && allowed(permissions, 'executions:run')
+  const validAgent = agents.some(a => a.id === agentSpecId)
+  const ready = canWrite && !!chosen && (!behavior || (canBehavior && validAgent))
+  const clear = () => { setReport(null); setRun(null); setProjectReport(null); setError(null) }
   const runQuality = async () => {
-    setBusy(true)
-    setError(null)
-    setReport(null)
-    setProjectReport(null)
+    if (!ready || !chosen || busy) return
+    clear(); setBusy(true)
     try {
-      setReport(
-        await api.eng.quality(kind, id, behavior && agentSpecId ? { agentSpecId, timeoutMs: 300000 } : undefined),
-      )
-    } catch (e) {
-      const payload = (e as { payload?: unknown }).payload
-      setError(JSON.stringify(payload ?? (e as Error).message).slice(0, 300))
-    } finally {
-      setBusy(false)
-    }
+      const r = await api.eng.quality(chosen.kind, chosen.id, behavior ? { agentSpecId, timeoutMs: 300000 } : undefined, chosen.version)
+      if (artifactRef(r.artifact) !== artifactRef(chosen)) throw new Error('El informe no corresponde a la referencia seleccionada.')
+      setReport(r)
+      if (behavior && r.behaviorRunId) {
+        try { setRun(await api.eng.execution(r.behaviorRunId)) }
+        catch { setError('No se pudo verificar el registro conductual. No se acredita comportamiento.') }
+      }
+    } catch (e) { setError(JSON.stringify((e as { payload?: unknown }).payload ?? (e as Error).message).slice(0, 300)) }
+    finally { setBusy(false) }
   }
-
-  const runProjectQuality = async (projectId: string) => {
-    setBusy(true)
-    setError(null)
-    setReport(null)
-    setProjectReport(null)
+  const latestProjects = [...projects.reduce((map,p) => {
+    const old = map.get(p.id)
+    if(p.version&&(!old?.version||compareVersion(p.version,old.version)>0))map.set(p.id,p)
+    return map
+  },new Map<string,ProjectSummary>()).values()]
+  const runProjectQuality = async (projectId: string, version: string) => {
+    if (!canWrite || busy) return
+    clear(); setBusy(true)
     try {
-      const r = await api.eng.projectQuality(projectId, behavior)
-      setProjectReport(r.reports)
-    } catch (e) {
-      const payload = (e as { payload?: unknown }).payload
-      setError(JSON.stringify(payload ?? (e as Error).message).slice(0, 300))
-    } finally {
-      setBusy(false)
+      if((await api.eng.project(projectId)).metadata.version!==version)throw Error('La versión actual del proyecto cambió; vuelve a seleccionar.')
+      const result=await api.eng.projectQuality(projectId, false)
+      if((await api.eng.project(projectId)).metadata.version!==version)throw Error('La versión del proyecto cambió durante la comprobación; no se muestra otro informe.')
+      setProjectReport(result.reports)
     }
+    catch (e) { setError(JSON.stringify((e as { payload?: unknown }).payload ?? (e as Error).message).slice(0, 300)) }
+    finally { setBusy(false) }
   }
-
+  const evidenceFromRun = report ? behaviorEvidence(run, report.artifact, report.behaviorRunId) : 'unverified'
+  const behaviorCheck = report?.checks.find(c => c.dimension === 'behavior')
+  // The backend verifies completeness against the actual artifact; a partial
+  // report must never be shown as passed just because a handler returned pass.
+  const evidence = behaviorCheck?.passed===false && evidenceFromRun==='pass' ? 'fail' : behaviorCheck?.passed===true ? evidenceFromRun : 'unverified'
+  const staticChecks = report?.checks.filter(c => c.dimension !== 'behavior') ?? []
+  const staticPassed = ['schema', 'references', 'security'].every(d => staticChecks.some(c => c.dimension === d && c.passed))
   return (
     <Panel>
-      <SectionHeader
-        title="Quality Center"
-        subtitle="Evaluación REAL: schema + referencias + seguridad del documento + comportamiento ejecutado en el sandbox."
-      />
+      <SectionHeader title="Quality Center" subtitle="Revisión estática del documento: esquema, referencias y detección básica de secretos. No acredita funcionamiento ni seguridad integral." />
       {busy && <LinearProgress sx={{ mb: 2 }} />}
+      {loadError.length > 0 && <Alert severity="warning" sx={{ mb: 2 }}>No se pudo consultar: {loadError.join(', ')}. Las acciones afectadas quedan bloqueadas.</Alert>}
       {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
-
+      {!canWrite && <Alert severity="info" sx={{ mb: 2 }}>Permiso de evaluación no confirmado.</Alert>}
       <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.5} sx={{ alignItems: { md: 'center' }, mb: 2, flexWrap: 'wrap' }}>
-        <FormControl size="small" sx={{ minWidth: 320 }}>
-          <InputLabel id="q-artifact-label">Artefacto</InputLabel>
-          <Select
-            labelId="q-artifact-label"
-            label="Artefacto"
-            value={`${kind}|${id}`}
-            onChange={(e) => {
-              const [k, i] = (e.target.value as string).split('|')
-              setKind(k)
-              setId(i)
-            }}
-            MenuProps={{ PaperProps: { sx: { maxHeight: 320 } } }}
-          >
-            {artifacts.length === 0 && (
-              <MenuItem value="|">— sin artefactos —</MenuItem>
-            )}
-            {artifacts.map((a) => (
-              <MenuItem key={`${a.kind}/${a.id}`} value={`${a.kind}|${a.id}`}>
-                {a.kind}/{a.id} @{a.version} ({a.lifecycle})
-              </MenuItem>
-            ))}
-          </Select>
-        </FormControl>
-        <FormControlLabel
-          control={<Checkbox checked={behavior} onChange={(e) => setBehavior(e.target.checked)} />}
-          label="incluir comportamiento (ejecución en sandbox)"
-        />
-        {behavior && (
-          <TextField size="small" label="agentSpecId para el behavior" value={agentSpecId} onChange={(e) => setAgentSpecId(e.target.value)} sx={{ maxWidth: 220 }} slotProps={{ input: { sx: { fontFamily: 'ui-monospace, Menlo, monospace' } } }} />
-        )}
-        <Button variant="contained" startIcon={<CheckIcon />} disabled={busy || !kind || !id} onClick={runQuality}>
-          Evaluar
-        </Button>
+        <TextField select size="small" label="Artefacto y versión" value={chosen ? ref : ''} disabled={busy} onChange={e => { setRef(e.target.value); setBehavior(false); setAgentSpecId(''); clear() }} sx={{ minWidth: 280 }}>
+          <MenuItem value="">Seleccionar referencia exacta</MenuItem>
+          {artifacts.map(a => <MenuItem key={artifactRef(a)} value={artifactRef(a)}>{artifactRef(a)} ({a.lifecycle})</MenuItem>)}
+        </TextField>
+        <FormControlLabel control={<Checkbox checked={behavior} disabled={busy || !canBehavior} onChange={e => { setBehavior(e.target.checked); clear() }} />} label="Solicitar prueba conductual" />
+        {behavior && <TextField select size="small" label="Agente objetivo (actual)" value={agentSpecId} disabled={busy} onChange={e => { setAgentSpecId(e.target.value); clear() }} sx={{ minWidth: 220 }}><MenuItem value="">Seleccionar agente</MenuItem>{agents.map(a => <MenuItem key={a.id} value={a.id}>{a.name} · {a.id}@{a.version}</MenuItem>)}</TextField>}
+        <Button variant="contained" startIcon={<CheckIcon />} disabled={busy || !ready} onClick={runQuality}>{behavior ? 'Evaluar y ejecutar prueba' : 'Evaluar documento'}</Button>
       </Stack>
-
-      {report && (
-        <Stack spacing={1.5} sx={{ mb: 3 }}>
-          <Alert severity={report.verdict === 'pass' ? 'success' : 'error'}>
-            Veredicto: <b>{report.verdict.toUpperCase()}</b> — {report.artifact.kind}/{report.artifact.id}@{report.artifact.version}
-          </Alert>
-          {report.checks.map((c) => (
-            <Stack key={c.dimension} direction={{ xs: 'column', sm: 'row' }} spacing={{ xs: 0.5, sm: 2 }} sx={{ alignItems: { sm: 'center' } }}>
-              <StateChip kind="execution" state={c.passed ? 'succeeded' : 'failed'} />
-              <Typography variant="body2" sx={{ minWidth: 110, fontWeight: 600 }}>{c.dimension}</Typography>
-              <JsonBox data={c.detail} max={130} />
-            </Stack>
-          ))}
-        </Stack>
-      )}
-
-      {projectReport && (
-        <Stack spacing={1}>
-          <Typography variant="subtitle2">Calidad del proyecto:</Typography>
-          {projectReport.map((r) =>
-            'verdict' in r ? (
-              <Alert key={r.artifact.kind + r.artifact.id} severity={r.verdict === 'pass' ? 'success' : 'error'}>
-                {r.artifact.kind}/{r.artifact.id} → {r.verdict}
-              </Alert>
-            ) : (
-              <Alert key={r.artifact} severity="warning">
-                {r.artifact}: {r.error}
-              </Alert>
-            ),
-          )}
-        </Stack>
-      )}
-
-      <Typography variant="subtitle2" sx={{ mt: 2, mb: 1 }}>
-        Por proyecto completo:
-      </Typography>
-      <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap">
-        {projects.map((p) => (
-          <Button key={p.id} size="small" variant="outlined" disabled={busy || behavior} onClick={() => runProjectQuality(p.id)}>
-            {p.id}
-          </Button>
-        ))}
-      </Stack>
-      {behavior && (
-        <Typography variant="caption" color="text.secondary" sx={{ mt: 1, display: 'block' }}>
-          La calidad por proyecto es ESTÁTICA (sin behavior) — para ejecutar comportamientos usa la evaluación individual con agentSpecId.
-        </Typography>
-      )}
+      {ref && !chosen && <Alert severity="warning">Referencia solicitada no encontrada o aún no cargada: {ref}</Alert>}
+      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 2 }}>Pruebas conductuales disponibles solo para datasets y harnesses, con agente actual y sandbox configurado, accesible y autorizado. La disponibilidad del sandbox no verifica modelos ni herramientas del agente; el backend decide si la ejecución puede empezar.</Typography>
+      {report && <Stack spacing={1.5} sx={{ mb: 3 }}>
+        <Alert severity={staticPassed ? 'success' : 'error'}>Revisión estática: <b>{staticPassed ? 'aprobada' : 'no aprobada'}</b> · {artifactRef(report.artifact)}</Alert>
+        {staticChecks.map(c => <Stack key={c.dimension} direction={{ xs: 'column', sm: 'row' }} spacing={1}><Chip size="small" label={c.passed ? 'Comprobación correcta' : 'Hallazgo'} color={c.passed ? 'success' : 'error'} /><Typography variant="body2" sx={{ minWidth: 110 }}>{c.dimension}</Typography><JsonBox data={c.detail} max={130} /></Stack>)}
+        <Alert severity={evidence === 'pass' ? 'success' : evidence === 'fail' ? 'error' : 'info'}>Comportamiento: <b>{!behavior ? 'no ejecutado' : evidence === 'pass' ? 'prueba superada según registro' : evidence === 'fail' ? 'prueba no superada' : 'no acreditado'}</b>. {report.behaviorRunId && `Registro: ${report.behaviorRunId}`}</Alert>
+        {report.checks.filter(c => c.dimension === 'behavior').map(c => <JsonBox key={c.dimension} data={c.detail} max={130} />)}
+        {run && <JsonBox data={run.result ?? run.error ?? run.status} max={180} />}
+      </Stack>}
+      <Typography variant="subtitle2" sx={{ mt: 2, mb: 1 }}>Por proyecto completo · revisión estática de versión actual</Typography>
+      <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap">{latestProjects.map(p => <Button key={p.id+'@'+p.version} size="small" variant="outlined" disabled={busy || !canWrite || !p.version} onClick={() => p.version&&runProjectQuality(p.id,p.version)}>{p.id}@{p.version}</Button>)}</Stack>
+      {projectReport && <Stack spacing={1} sx={{ mt: 2 }}>{projectReport.length === 0 && <Alert severity="info">No hay referencias evaluadas en este proyecto.</Alert>}{projectReport.map(r => 'verdict' in r ? <Alert key={artifactRef(r.artifact)} severity={r.verdict === 'pass' ? 'success' : 'error'}>{artifactRef(r.artifact)} · revisión estática {r.verdict === 'pass' ? 'aprobada' : 'no aprobada'} · comportamiento no ejecutado</Alert> : <Alert key={r.artifact} severity="warning">{r.artifact}: {r.error}</Alert>)}</Stack>}
     </Panel>
   )
 }

@@ -29,10 +29,11 @@ export interface McpCallResult {
   error?: string
 }
 
-async function rpc(spec: IntegrationSpecV1, method: string, params: Record<string, unknown>): Promise<{ ok: boolean; result?: unknown; error?: string }> {
+async function rpc(spec: IntegrationSpecV1, method: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<{ ok: boolean; result?: unknown; error?: string }> {
   const r = await callIntegration(spec, {
     method: 'POST',
     path: '',
+    signal,
     body: { jsonrpc: '2.0', id: Date.now(), method, params },
   });
   if (!r.ok) {
@@ -50,8 +51,8 @@ async function rpc(spec: IntegrationSpecV1, method: string, params: Record<strin
 }
 
 /** Descubre las herramientas del servidor MCP. */
-export async function mcpListTools(spec: IntegrationSpecV1): Promise<McpListResult> {
-  const r = await rpc(spec, 'tools/list', {});
+export async function mcpListTools(spec: IntegrationSpecV1, signal?: AbortSignal): Promise<McpListResult> {
+  const r = await rpc(spec, 'tools/list', {}, signal);
   if (!r.ok) {
     return { ok: false, error: r.error };
   }
@@ -60,8 +61,8 @@ export async function mcpListTools(spec: IntegrationSpecV1): Promise<McpListResu
 }
 
 /** Ejecuta una herramienta del servidor MCP. */
-export async function mcpCallTool(spec: IntegrationSpecV1, toolName: string, args: Record<string, unknown>): Promise<McpCallResult> {
-  const r = await rpc(spec, 'tools/call', { name: toolName, arguments: args });
+export async function mcpCallTool(spec: IntegrationSpecV1, toolName: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<McpCallResult> {
+  const r = await rpc(spec, 'tools/call', { name: toolName, arguments: args }, signal);
   if (!r.ok) {
     return { ok: false, error: r.error };
   }

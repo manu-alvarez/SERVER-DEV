@@ -94,6 +94,33 @@ async function checkReferences(doc: Record<string, unknown>): Promise<QualityChe
   return { dimension: 'references', passed: missing.length === 0, detail: { checked: refs.length, missing } };
 }
 
+/** A terminal job is not itself behavior evidence. Only explicit nonempty,
+ * complete handler results can pass; unsupported/partial results fail closed. */
+export function assessBehaviorEvidence(kind: string, expectedCount: number, record: { runId: string; status: string; result?: Record<string, unknown> }): { passed: boolean; detail: Record<string, unknown> } {
+  const fail = (reason: string): { passed: false; detail: Record<string, unknown> } => ({ passed: false, detail: { reason } });
+  if (!record.runId || record.status !== 'succeeded' || !Number.isInteger(expectedCount) || expectedCount < 1) return fail('no_completed_nonempty_evaluation');
+  const raw = record.result;
+  if (!raw || typeof raw !== 'object' || (raw.status !== undefined && raw.status !== 200)) return fail('missing_successful_handler_result');
+  const result = raw.body ?? raw;
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return fail('missing_behavior_evidence');
+  const r = result as Record<string, unknown>;
+  if (kind === 'EvaluationDataset') {
+    const m = r.metrics as Record<string, unknown> | undefined;
+    if (!m || typeof m !== 'object' || m.cases !== expectedCount || !Number.isInteger(m.passed) || Number(m.passed) < 0 || Number(m.passed) > expectedCount ||
+      typeof m.ratio !== 'number' || !Number.isFinite(m.ratio) || m.ratio < 0 || m.ratio > 1 || typeof m.f1Mean !== 'number' || !Number.isFinite(m.f1Mean) || m.f1Mean < 0 || m.f1Mean > 1 ||
+      !['pass','fail'].includes(String(r.verdict))) return fail('incomplete_dataset_metrics');
+    return { passed: r.verdict === 'pass', detail: { metrics: m, verdict: r.verdict } };
+  }
+  if (kind === 'Harness') {
+    if (!Array.isArray(r.fixtures) || r.fixtures.length !== expectedCount || r.total !== expectedCount ||
+      !r.fixtures.every(f => f && typeof f === 'object' && typeof f.passed === 'boolean')) return fail('incomplete_harness_fixtures');
+    const passed = r.fixtures.filter(f => f.passed).length;
+    if (r.passed !== passed) return fail('inconsistent_harness_counts');
+    return { passed: passed === expectedCount, detail: { fixtures: r.fixtures, passed, total: expectedCount } };
+  }
+  return fail('unsupported_behavior_kind');
+}
+
 /** Informe de calidad completo (estático + opcionalmente conductual). */
 export async function runQualityChecks(kind: string, id: string, version: string | undefined, behaviorTarget?: { agentSpecId: string; timeoutMs?: number }): Promise<QualityReport | { ok: false; status: 404 | 503; code: string; detail?: string }> {
   let doc: Record<string, unknown> | null = version ? await getArtifactVersion(kind, id, version) : await getLatestArtifact(kind, id);
@@ -122,22 +149,23 @@ export async function runQualityChecks(kind: string, id: string, version: string
   let behaviorRunId: string | undefined;
   const behaviorEnabled = behaviorTarget !== undefined;
   if (behaviorEnabled) {
-    // El engine conoce los tipos por su clave (minúsculas); el docKind del
-    // artefacto (PascalCase) se normaliza aquí.
-    const docKindToType: Record<string, string> = { EvaluationDataset: 'evaluation', Harness: 'harness', AgenticApp: 'agentic-app', ApiPlatform: 'api-platform' };
-    const engineType = docKindToType[(doc.kind as string) ?? kind] ?? kind;
-    const behavior = await executeArtifact(engineType, docMeta.id, docMeta.version, { agentSpecId: behaviorTarget!.agentSpecId, input: 'quality-check automático (M14)', timeoutMs: behaviorTarget!.timeoutMs ?? 30_000 }, 'quality-engine');
-    if (behavior.ok) {
-      behaviorRunId = behavior.record.runId;
-      // El sandbox envuelve el resultado del handler en { status, body }.
-      const raw = (behavior.record.result ?? {}) as { body?: Record<string, unknown> };
-      const result = (raw.body ?? raw) as { metrics?: { verdict?: string }; verdict?: string; fixtures?: Array<{ passed: boolean }> };
-      const metricsVerdict = result.metrics?.verdict ?? result.verdict;
-      const fixturesOk = result.fixtures ? result.fixtures.every((f) => f.passed) : undefined;
-      const passed = metricsVerdict !== 'fail' && fixturesOk !== false && behavior.record.status === 'succeeded';
-      checks.push({ dimension: 'behavior', passed, detail: { runId: behaviorRunId, metrics: result.metrics ?? result } });
+    // Only the two handlers actually produce a behavior verdict and evidence.
+    const docKind = String(doc.kind ?? kind);
+    const spec = (doc.spec ?? {}) as { cases?: unknown[]; fixtures?: unknown[]; thresholds?: { mrr?: number } };
+    const count = docKind === 'EvaluationDataset' ? spec.cases?.length ?? 0 : docKind === 'Harness' ? spec.fixtures?.length ?? 0 : 0;
+    const max = docKind === 'EvaluationDataset' ? 100 : docKind === 'Harness' ? 50 : 0; // sandbox handler limits
+    if (!v.ok || !behaviorTarget!.agentSpecId || count < 1 || count > max || !max || (docKind === 'EvaluationDataset' && spec.thresholds?.mrr !== undefined)) {
+      checks.push({ dimension: 'behavior', passed: false, detail: { reason: 'unsupported_or_incomplete_behavior_plan', declaredCount: count, maximum: max } });
     } else {
-      checks.push({ dimension: 'behavior', passed: false, detail: { error: behavior.code, detail: behavior.detail } });
+      const engineType = docKind === 'EvaluationDataset' ? 'evaluation' : 'harness';
+      const behavior = await executeArtifact(engineType, docMeta.id, docMeta.version, { agentSpecId: behaviorTarget!.agentSpecId, input: 'quality-check automático (M14)', timeoutMs: behaviorTarget!.timeoutMs ?? 30_000 }, 'quality-engine');
+      if (behavior.ok) {
+        behaviorRunId = behavior.record.runId;
+        const evidence = assessBehaviorEvidence(docKind, count, behavior.record);
+        checks.push({ dimension: 'behavior', passed: evidence.passed, detail: { runId: behaviorRunId, ...evidence.detail } });
+      } else {
+        checks.push({ dimension: 'behavior', passed: false, detail: { error: behavior.code, detail: behavior.detail } });
+      }
     }
   }
 

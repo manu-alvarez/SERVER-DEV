@@ -17,7 +17,7 @@ Topología verificada en producción:
   neutraliza en el borde).
 - `msbross-proxy` → backend: `proxyOpts` **sin `xfwd`** (http-proxy-middleware reenvía las
   cabeceras intactas, no añade su salto) → **único salto TCP** hasta Express.
-- Red: `msbross_net` bridge `172.20.0.0/16`; backend `172.20.0.16`; **sin puertos publicados al host**.
+- Red: `msbross_net` bridge `172.20.0.0/16`; backend `<IP_INTERNA_DEL_BACKEND>`; **sin puertos publicados al host**.
 
 ## Solución (mínima y a prueba de exposición)
 

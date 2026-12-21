@@ -22,6 +22,7 @@ import {
 } from '@mui/material'
 import DashboardIcon from '@mui/icons-material/SpaceDashboard'
 import SmartToyIcon from '@mui/icons-material/SmartToy'
+import DesktopWindowsIcon from '@mui/icons-material/DesktopWindows'
 import ChatIcon from '@mui/icons-material/Forum'
 import MemoryIcon from '@mui/icons-material/Memory'
 import BuildIcon from '@mui/icons-material/BuildCircle'
@@ -50,6 +51,7 @@ import { useState } from 'react'
 
 const NAV_TRABAJO = [
   { to: '/agents', icon: <SmartToyIcon sx={{ color: 'text.secondary' }} />, label: 'Tus agentes' },
+  { to: '/dives', icon: <DesktopWindowsIcon sx={{ color: 'text.secondary' }} />, label: 'Dives · Vista local' },
   { to: '/playground', icon: <ChatIcon sx={{ color: 'text.secondary' }} />, label: 'Conversar' },
   { to: '/workflows', icon: <AccountTreeIcon sx={{ color: 'text.secondary' }} />, label: 'Flujos' },
   { to: '/knowledge', icon: <KnowledgeIcon sx={{ color: 'text.secondary' }} />, label: 'Saber' },

@@ -6,7 +6,7 @@ ejemplos de M13 (`../m13/`). Autenticación: sesión de consola (cookie) +
 `x-uiep-console: 1`.
 
 ```bash
-B=https://uiep.manuelalvarez.dev/_uiep/api/console
+B=http://127.0.0.1:4179/_uiep/api/console
 
 # 0) Estado del sandbox (configurado/sano y sus garantías):
 curl -s -b cookie.txt $B/engineering/sandbox | jq

@@ -5,6 +5,7 @@ import SmartToyIcon from '@mui/icons-material/SmartToy'
 import ChatIcon from '@mui/icons-material/Forum'
 import AccountTreeIcon from '@mui/icons-material/AccountTree'
 import AutoStoriesIcon from '@mui/icons-material/AutoStories'
+import EngineeringIcon from '@mui/icons-material/EngineeringRounded'
 import AddIcon from '@mui/icons-material/AddRounded'
 import ArrowIcon from '@mui/icons-material/ArrowForwardRounded'
 import { api, type Overview, type SpecSummary } from '../lib/api'
@@ -17,6 +18,7 @@ import { NEON } from '../theme'
  */
 
 const ACCIONES = [
+  { titulo: 'Crear artefacto de IA', desc: 'Skills, prompts, MCP, RAG, proyectos y más: elige, valida y exporta', to: '/engineering', icon: <EngineeringIcon sx={{ color: 'primary.main', fontSize: 30 }} /> },
   { titulo: 'Crear un agente', desc: 'Define quién es, qué sabe y con qué trabaja', to: '/agents/new', icon: <SmartToyIcon sx={{ color: 'primary.main', fontSize: 30 }} /> },
   { titulo: 'Conversar con un agente', desc: 'Habla con tus agentes en sesiones reales', to: '/playground', icon: <ChatIcon sx={{ color: 'success.main', fontSize: 30 }} /> },
   { titulo: 'Diseñar un flujo', desc: 'Compone varios agentes en un proceso visual', to: '/workflows', icon: <AccountTreeIcon sx={{ color: 'secondary.main', fontSize: 30 }} /> },
@@ -100,7 +102,7 @@ export default function Home(): ReactNode {
         <Stack sx={{ position: 'relative' }} spacing={2.6}>
           <Chip
             size="small"
-            label="PLATAFORMA DE AGENTES · v1.1"
+            label="PLATAFORMA UNIVERSAL DE INGENIERÍA IA"
             sx={{
               alignSelf: 'flex-start',
               fontSize: 10.5,
@@ -129,7 +131,7 @@ export default function Home(): ReactNode {
 
           <Grid2 container spacing={2}>
             {ACCIONES.map((a) => (
-              <Grid2 key={a.titulo} size={{ xs: 12, sm: 6, lg: 3 }}>
+              <Grid2 key={a.titulo} size={{ xs: 12, sm: 6, lg: 4 }}>
                 <Card
                   onClick={() => navigate(a.to)}
                   sx={ACCION_CARD_SX}
@@ -183,9 +185,9 @@ export default function Home(): ReactNode {
         {todoOk === null ? (
           <Chip size="small" variant="outlined" label="estado del sistema: consultando…" />
         ) : todoOk ? (
-          <Chip size="small" color="success" variant="status" label="✓ sistema operativo" />
+          <Chip size="small" color="success" variant="outlined" label="✓ sistema operativo" />
         ) : (
-          <Chip size="small" color="error" variant="status" label="proveedor de modelos con problemas" />
+          <Chip size="small" color="error" variant="outlined" label="proveedor no disponible o no verificado" />
         )}
         <Box component="span" sx={{ cursor: 'pointer', textDecoration: 'underline' }} onClick={() => navigate('/observability')}>
           detalles en Avanzado

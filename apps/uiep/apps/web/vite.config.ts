@@ -4,7 +4,7 @@ import path from 'node:path'
 
 /**
  * La UI del Control Center se publica DIRECTAMENTE en la superficie estática
- * del proxy (www/app/uiep → dominio uiep.manuelalvarez.dev + /app/uiep), y la
+ * del proxy (www/app/uiep → dominio uiepdemo.example + /app/uiep), y la
  * API siempre es MISM0 ORIGEN: /_uiep/api (cookie HttpOnly incluida por el
  * navegador). El proxy ya cablea /_uiep → uiep-backend:4000.
  */

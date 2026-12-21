@@ -1,4 +1,5 @@
 import type { Express } from 'express';
+import { timingSafeEqual } from 'node:crypto';
 import { EntityIdSchema, validateSpec } from '@uiep/agent-spec';
 import {
   checkProfileHealth,
@@ -155,6 +156,14 @@ export function registerModelGatewayRoute(app: Express): void {
       .then((result) => {
         if (!result.ok) {
           return res.status(404).json({ error: result.reason, message: result.message });
+        }
+        if (result.profile.spec.provider !== 'ollama') {
+          const token = process.env.UIEP_RUNTIME_TOKEN;
+          const provided = req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.slice(7) : '';
+          if (!token || token.length < 8) return void res.status(503).json({ error: 'runtime_disabled' });
+          const key = Buffer.from(token);
+          const input = Buffer.from(provided);
+          if (input.length !== key.length || !timingSafeEqual(input, key)) return void res.status(401).json({ error: 'unauthorized' });
         }
         profileTestCompletion(result.profile, prompt)
           .then((test) => res.status(test.ok ? 200 : 502).json(test))

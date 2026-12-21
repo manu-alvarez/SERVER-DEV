@@ -4,7 +4,7 @@ import rateLimit from 'express-rate-limit';
 import { EntityIdSchema, validateSpec } from '@uiep/agent-spec';
 import { listToolSpecs } from '../services/tool-registry.service';
 import { listSpecs, getLatestSpec, saveSpec, listSpecVersions } from '../services/spec-registry.service';
-import { resolveModelRef, modelCapabilities } from '../services/model-gateway.service';
+import { resolveModelRef, modelCapabilities, checkProfileHealth } from '../services/model-gateway.service';
 import {
   countRuns,
   countSessions,
@@ -31,6 +31,7 @@ import {
   deleteUser,
   verifyUser,
   signUserToken,
+  iamSessionConfigured,
   verifyUserToken,
   USER_COOKIE_NAME,
   permissionsOf,
@@ -52,7 +53,7 @@ import { listWorkflowRuns, loadWorkflowRun } from '../services/workflow-store.se
 import { listIntegrations, getIntegration, integrationHealth } from '../services/integration.service';
 import { mcpListTools } from '../services/mcp-client.service';
 import { exportProject, importProject, cloneAgentSpec, installTemplate, listTemplates, type ProjectBundle } from '../services/project.service';
-import { createSession, startAgentRun } from '../services/agent-runtime.service';
+import { cancelActiveAgentRun, createSession, startAgentRun } from '../services/agent-runtime.service';
 import {
   getCatalog,
   listProjects,
@@ -213,7 +214,18 @@ function authzGuard(res: Response, auth: { state: ConsoleState; principal: UserP
 
 /** Guard de las rutas engineering (permiso granular + principal). */
 function engGuard(res: Response, req: Request, permission: IamPermission): UserPrincipal | null {
-  return authzGuard(res, authz(req), permission);
+  const principal = authzGuard(res, authz(req), permission);
+  if (!principal || principal.via === 'console-admin') return principal;
+  // UES registries, exports and runtime resources remain a shared store, not per-tenant.
+  // Restrict ordinary IAM sessions to immutable catalogue metadata and their existing
+  // deployment records; new deployment/rollback/invoke dereference the shared registry.
+  const p = req.path;
+  const metadata = req.method === 'GET' && (/^\/api\/console\/engineering\/(catalog|generators(?:\/[a-z0-9-]+)?)$/.test(p));
+  const ownedDeployment = (req.method === 'GET' && /^\/api\/console\/engineering\/deployments(?:\/[a-z0-9-]+\/health)?$/.test(p))
+    || (req.method === 'POST' && /^\/api\/console\/engineering\/deployments\/[a-z0-9-]+\/stop$/.test(p));
+  if (metadata || ownedDeployment) return principal;
+  res.status(403).json({ error: 'isolated_workspace_required', message: 'El almacén de ingeniería compartido está reservado a la consola privada.' });
+  return null;
 }
 
 /** Tipos de generador válidos por forma (slug corto; evita inyectar raras rutas). */
@@ -292,7 +304,7 @@ function verifyToken(token: string | null): { ok: true; expiresAt: string } | { 
     return { ok: false };
   }
   const expected = sign(exp, consoleSecret());
-  if (sig.length !== expected.length) {
+  if (!/^[a-f0-9]{64}$/.test(sig) || sig.length !== expected.length) {
     return { ok: false };
   }
   if (!timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) {
@@ -334,6 +346,11 @@ function guard(res: Response, state: ConsoleState): boolean {
     return false;
   }
   return true;
+}
+
+/** Staging-only guard for legacy endpoints without tenant-aware contracts. */
+export function requireStagingAdmin(req: Request, res: Response): boolean {
+  return guard(res, consoleAuth(req));
 }
 
 function setSessionCookie(res: Response, req: Request, token: string): void {
@@ -431,6 +448,7 @@ export function registerConsoleRoute(app: Express): void {
     // acota el riesgo; reconfigurar la contraseña invalida todas las sesiones
     // (la MAC cambia con el secreto derivado).
     res.clearCookie(COOKIE_NAME, { path: '/' });
+    res.clearCookie(USER_COOKIE_NAME, { path: '/' });
     res.json({ authenticated: false });
   });
 
@@ -454,10 +472,13 @@ export function registerConsoleRoute(app: Express): void {
       let ollama: { ok: boolean; model?: string; modelId?: string; capabilities?: string[] | null };
       try {
         const resolved = profiles.length > 0 ? await resolveModelRef(profiles[0].id) : null;
-        const caps = resolved?.ok ? await modelCapabilities(resolved.profile) : null;
-        ollama = resolved?.ok
-          ? { ok: true, model: resolved.profile.spec.model, modelId: resolved.profile.metadata.id, capabilities: caps }
-          : { ok: false };
+        if (resolved?.ok) {
+          const health = await checkProfileHealth(resolved.profile);
+          const caps = health.ok ? await modelCapabilities(resolved.profile) : null;
+          ollama = { ok: health.ok, model: resolved.profile.spec.model, modelId: resolved.profile.metadata.id, capabilities: caps };
+        } else {
+          ollama = { ok: false };
+        }
       } catch {
         ollama = { ok: false };
       }
@@ -566,6 +587,17 @@ export function registerConsoleRoute(app: Express): void {
       });
   });
 
+  app.post('/api/console/runs/:id/cancel', (req, res) => {
+    if (!guard(res, consoleAuth(req))) return;
+    const id = String(req.params.id);
+    if (!RUN_ID_RE.test(id)) return void res.status(400).json({ error: 'invalid_execution_id' });
+    // Console sessions have no dedicated approval operator. The service
+    // refuses attempts to cancel another operator's bound session.
+    cancelActiveAgentRun(id)
+      .then(result => res.status(result.ok ? 202 : result.reason === 'run_not_found' ? 404 : result.reason === 'approval_operator_mismatch' ? 403 : 409).json(result.ok ? { cancelling: true } : { error: result.reason }))
+      .catch(() => res.status(503).json({ error: 'run_cancellation_unavailable' }));
+  });
+
   app.get('/api/console/runs/:id', (req, res) => {
     if (!guard(res, consoleAuth(req))) {
       return;
@@ -630,7 +662,7 @@ export function registerConsoleRoute(app: Express): void {
       .then((result) => {
         if (!result.ok) {
           return void res
-            .status(result.reason === 'session_not_found' ? 404 : result.reason === 'concurrency_limit' ? 429 : 413)
+            .status(result.reason === 'session_not_found' ? 404 : result.reason === 'concurrency_limit' ? 429 : result.reason === 'input_too_large' ? 413 : 409)
             .json({ error: result.reason });
         }
         res.status(202).json({ executionId: result.executionId, status: result.status });
@@ -1661,11 +1693,13 @@ export function registerConsoleRoute(app: Express): void {
         if (!r.ok) {
           return void res.status(r.status).json({ error: r.reason });
         }
+        res.setHeader('Cache-Control', 'no-store');
         if (r.zip) {
           res.setHeader('content-type', 'application/zip');
           return void res.send(r.zip);
         }
-        res.json(r.bundle);
+        res.setHeader('content-type', 'application/json; charset=utf-8');
+        res.send(r.rawJson ?? JSON.stringify(r.bundle, null, 2));
       })
       .catch((err) => {
         console.error('[UIEP] engineering_export_read_failed', err);
@@ -1811,6 +1845,9 @@ export function registerConsoleRoute(app: Express): void {
       body.behavior && typeof body.behavior.agentSpecId === 'string' && ID_RE.test(body.behavior.agentSpecId)
         ? { agentSpecId: body.behavior.agentSpecId, timeoutMs: typeof body.behavior.timeoutMs === 'number' ? body.behavior.timeoutMs : 30_000 }
         : undefined;
+    if (body.behavior !== undefined && !behaviorTarget) {
+      return void res.status(400).json({ error: 'invalid_behavior_target' });
+    }
     runQualityChecks(kind, id, version, behaviorTarget)
       .then((r) => ('ok' in r && r.ok === false ? res.status(r.status).json({ error: r.code }) : res.json(r)))
       .catch((err) => {
@@ -1839,7 +1876,8 @@ export function registerConsoleRoute(app: Express): void {
 
   /* ── IAM (Misión FINAL): usuarios/tenants/roles + sesión de usuario ─────── */
 
-  app.post('/api/console/auth/login-user', (req, res) => {
+  app.post('/api/console/auth/login-user', loginLimiter, (req, res) => {
+    if (!iamSessionConfigured()) return void res.status(503).json({ error: 'iam_session_disabled' });
     const body = (req.body ?? {}) as { username?: unknown; password?: unknown };
     if (typeof body.username !== 'string' || typeof body.password !== 'string') {
       return void res.status(400).json({ error: 'faltan credenciales' });
@@ -1848,8 +1886,9 @@ export function registerConsoleRoute(app: Express): void {
     if (!v.ok) {
       return void res.status(401).json({ error: 'credenciales_inválidas' });
     }
-    const token = signUserToken(v.user);
-    res.setHeader('set-cookie', `${USER_COOKIE_NAME}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${8 * 3600}`);
+    let token: string;
+    try { token = signUserToken(v.user); } catch { return void res.status(503).json({ error: 'iam_session_unavailable' }); }
+    res.cookie(USER_COOKIE_NAME, token, { path: '/', httpOnly: true, sameSite: 'lax', secure: req.secure === true, maxAge: 8 * 3600_000 });
     audit({ actor: { kind: 'user', id: v.user.username }, action: 'iam.login', correlation: { targetId: v.user.username }, detail: { tenant: v.user.tenantId, role: v.user.role } });
     res.json({ authenticated: true, username: v.user.username, tenantId: v.user.tenantId, role: v.user.role });
   });
@@ -1913,7 +1952,7 @@ export function registerConsoleRoute(app: Express): void {
   });
 
   app.post('/api/console/engineering/deployments', execLimiter, (req, res) => {
-    const principal = authzGuard(res, authz(req), 'deployments:manage');
+    const principal = engGuard(res, req, 'deployments:manage');
     if (!principal) {
       return;
     }
@@ -1936,7 +1975,7 @@ export function registerConsoleRoute(app: Express): void {
   });
 
   app.post('/api/console/engineering/deployments/:id/stop', (req, res) => {
-    const principal = authzGuard(res, authz(req), 'deployments:manage');
+    const principal = engGuard(res, req, 'deployments:manage');
     if (!principal) {
       return;
     }
@@ -1946,7 +1985,7 @@ export function registerConsoleRoute(app: Express): void {
   });
 
   app.post('/api/console/engineering/deployments/:id/rollback', execLimiter, (req, res) => {
-    const principal = authzGuard(res, authz(req), 'deployments:manage');
+    const principal = engGuard(res, req, 'deployments:manage');
     if (!principal) {
       return;
     }
@@ -1960,17 +1999,17 @@ export function registerConsoleRoute(app: Express): void {
     if (!_ph) {
       return;
     }
-    deploymentHealthCheck(String(req.params.id ?? ''))
-      .then((h) => res.json(h))
+    deploymentHealthCheck(String(req.params.id ?? ''), _ph)
+      .then((h) => h.detail === 'deployment_no_encontrado' ? res.status(404).json(h) : res.json(h))
       .catch(() => res.status(500).json({ error: 'deployment_health_failed' }));
   });
 
   app.post('/api/console/engineering/deployments/:id/invoke', execLimiter, (req, res) => {
-    const principal = authzGuard(res, authz(req), 'executions:run');
+    const principal = engGuard(res, req, 'executions:run');
     if (!principal) {
       return;
     }
-    invokeDeployment(String(req.params.id ?? ''), (req.body ?? {}) as Record<string, unknown>)
+    invokeDeployment(String(req.params.id ?? ''), (req.body ?? {}) as Record<string, unknown>, principal)
       .then((r) => (r.ok ? res.status(201).json(r.run) : res.status(r.status).json({ error: r.reason })))
       .catch(() => res.status(500).json({ error: 'deployment_invoke_failed' }));
   });

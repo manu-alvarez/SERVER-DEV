@@ -1,3 +1,5 @@
+import { prepareConnector, resolveConnectorAddress } from './integration-policy.service';
+import { pinnedConnectorRequest } from './integration-transport.service';
 import { getLatestSpec, listSpecs } from './spec-registry.service';
 import { audit, recordMetric } from './observability.service';
 import type { IntegrationSpecV1 } from '@uiep/agent-spec';
@@ -35,24 +37,6 @@ export async function listIntegrations(): Promise<IntegrationSpecV1[]> {
     }
   }
   return out;
-}
-
-/** Resuelve la cabecera de auth desde la env var REFERENCIADA. Sin valor
- *  configurado → sin cabecera (la integración degrada; error visible si el
- *  endpoint exige auth). Nunca devuelve el valor hacia fuera. */
-function authHeaders(spec: IntegrationSpecV1): Record<string, string> {
-  const auth = spec.spec.auth;
-  if (!auth || auth.type === 'none' || !auth.secretEnv) {
-    return {};
-  }
-  const value = process.env[auth.secretEnv];
-  if (!value) {
-    return {};
-  }
-  if (auth.type === 'bearer') {
-    return { authorization: `Bearer ${value}` };
-  }
-  return { [auth.headerName ?? 'x-api-key']: value };
 }
 
 /* ── Circuit breaker (por integrationId, en proceso) ──────────────────────── */
@@ -102,44 +86,40 @@ export interface ConnectorCallResult {
 /** Llamada HTTP del conector con timeout, circuit breaker y auth inyectada
  *  desde la referencia. `path` viene de la CONFIG de la ToolSpec (operador);
  *  los argumentos del agente van en el body (nunca en el destino). */
-export async function callIntegration(spec: IntegrationSpecV1, opts: { method: string; path?: string; body?: unknown }): Promise<ConnectorCallResult> {
+export async function callIntegration(spec: IntegrationSpecV1, opts: { method: string; path?: string; body?: unknown; signal?: AbortSignal }): Promise<ConnectorCallResult> {
   const started = Date.now();
+  if (opts.signal?.aborted) return { ok: false, error: 'connector_policy_cancelled_before_dispatch', durationMs: 0 };
   const st = breakerState(spec.metadata.id);
   if (st.open) {
     recordMetric('integration', spec.metadata.id, { ok: false, latencyMs: 0, error: 'circuit_open' });
     audit({ actor: { kind: 'system' }, action: 'integration.call.circuit_open', correlation: { integrationId: spec.metadata.id }, detail: { retryInSec: Math.ceil(st.retryInMs / 1000) } });
     return { ok: false, error: `circuit_open_retry_in_${Math.ceil(st.retryInMs / 1000)}s`, durationMs: 0 };
   }
-  const base = spec.spec.baseUrl.replace(/\/+$/, '');
-  const pathPart = (opts.path ?? '').replace(/\/+$/, '');
-  const url = `${base}${pathPart}`;
-  let res: Response;
-  try {
-    res = await fetch(url, {
-      method: opts.method,
-      headers: {
-        'content-type': 'application/json',
-        ...spec.spec.headers,
-        ...authHeaders(spec),
-      },
-      body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
-      // Default defensivo: specs guardados sin parsear zod no llevan defaults.
-      signal: AbortSignal.timeout(spec.spec.timeoutMs ?? 15000),
-    });
-  } catch (err) {
-    const opened = breakerFailure(spec.metadata.id);
-    return { ok: false, error: `connector_error${opened ? '_circuit_opened' : ''}: ${(err as Error).message}`, durationMs: Date.now() - started };
+  const prepared = prepareConnector(spec, opts);
+  if (!prepared.ok) return { ok: false, error: prepared.error, durationMs: Date.now() - started };
+  const timeoutMs = spec.spec.timeoutMs ?? 15000;
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 60000) {
+    return { ok: false, error: 'connector_policy_timeout_invalid', durationMs: Date.now() - started };
   }
-  if (!res.ok) {
+  const ownTimeout = AbortSignal.timeout(timeoutMs);
+  const signal = opts.signal ? AbortSignal.any([opts.signal, ownTimeout]) : ownTimeout;
+  const address = await resolveConnectorAddress(prepared.plan, signal);
+  if (opts.signal?.aborted) return { ok: false, error: 'connector_policy_cancelled_before_dispatch', durationMs: Date.now() - started };
+  if (!address) return { ok: false, error: signal.aborted ? 'connector_policy_dns_timeout' : 'connector_policy_address_not_allowed', durationMs: Date.now() - started };
+  let result;
+  try { result = await pinnedConnectorRequest(prepared.plan, address, signal); }
+  catch { result = { ok: false as const, error: 'connector_error_transport' }; }
+  if (!result.ok) {
+    if (opts.signal?.aborted && result.error.startsWith('connector_error')) result = { ok: false as const, error: 'connector_error_cancelled' };
     const opened = breakerFailure(spec.metadata.id);
-    recordMetric('integration', spec.metadata.id, { ok: false, latencyMs: Date.now() - started, error: `status_${res.status}` });
-    audit({ actor: { kind: 'system' }, action: 'integration.call.error', correlation: { integrationId: spec.metadata.id }, detail: { status: res.status, circuitOpened: opened } });
-    return { ok: false, status: res.status, error: `connector_status_${res.status}${opened ? '_circuit_opened' : ''}`, durationMs: Date.now() - started };
+    const status = 'status' in result ? result.status : undefined;
+    recordMetric('integration', spec.metadata.id, { ok: false, latencyMs: Date.now() - started, error: result.error });
+    audit({ actor: { kind: 'system' }, action: 'integration.call.error', correlation: { integrationId: spec.metadata.id }, detail: { status, circuitOpened: opened } });
+    return { ok: false, status, error: result.error + (opened ? '_circuit_opened' : ''), durationMs: Date.now() - started };
   }
   breakerSuccess(spec.metadata.id);
-  const buf = await res.arrayBuffer();
   recordMetric('integration', spec.metadata.id, { ok: true, latencyMs: Date.now() - started });
-  return { ok: true, status: res.status, body: Buffer.from(buf).toString('utf8').slice(0, 100_000), durationMs: Date.now() - started };
+  return { ok: true, status: result.status, body: result.body, durationMs: Date.now() - started };
 }
 
 /** Health check de una integración (GET baseUrl + healthPath). */

@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { Alert, LinearProgress, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Tooltip as MuiTooltip, Typography } from '@mui/material'
+import { Alert, Button, LinearProgress, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Tooltip as MuiTooltip, Typography } from '@mui/material'
+import { Link } from 'react-router-dom'
 import RefreshIcon from '@mui/icons-material/RefreshRounded'
 import { api, type CatalogEntry } from '../../lib/api'
 import { capacitySummary } from '../../lib/engineering'
 import { CapacityChips, Panel, SectionHeader } from './shared'
 
 /**
- * Engineering Catalog (Misión 15) — los 19 tipos de artefacto UES con sus
+ * Engineering Catalog (Misión 15) — los tipos de artefacto UES con sus
  * capacidades REALES (generable/ejecutable/validable), tal y como las
  * declara el catálogo honesto del backend. Sin capacidades inventadas.
  */
@@ -52,6 +53,7 @@ export default function Catalog(): ReactNode {
                 <TableCell>Tipo</TableCell>
                 <TableCell>Capacidades reales</TableCell>
                 <TableCell>Cómo / hasta dónde</TableCell>
+                <TableCell>Acción</TableCell>
               </TableRow>
             </TableHead>
             <TableBody>
@@ -76,6 +78,7 @@ export default function Catalog(): ReactNode {
                         {e.notes ? ` — ${e.notes}` : ''}
                       </Typography>
                     </TableCell>
+                    <TableCell>{e.capabilities.generator ? <Button component={Link} to={`/engineering/generar?type=${encodeURIComponent(e.type)}`} size="small" aria-label={`Crear ${e.type}`}>Crear</Button> : <Typography variant="caption" color="text.secondary">Sin generador</Typography>}</TableCell>
                   </TableRow>
                 </MuiTooltip>
               ))}

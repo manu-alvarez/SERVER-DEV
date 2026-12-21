@@ -1,7 +1,10 @@
 import type { Express, Request, Response } from 'express';
+import { authenticateApprovalOperator, sameApprovalOperator } from '../services/approval-operator.service';
 import { timingSafeEqual } from 'node:crypto';
+import { decideSessionApproval, inspectSessionApproval } from '../services/runtime-approval.service';
 import { EntityIdSchema } from '@uiep/agent-spec';
 import {
+  cancelActiveAgentRun,
   createSession,
   getSession,
   loadRun,
@@ -64,7 +67,10 @@ export function registerAgentRuntimeRoute(app: Express): void {
     if (typeof body.agentSpecId !== 'string' || !EntityIdSchema.safeParse(body.agentSpecId).success) {
       return void res.status(400).json({ error: { agentSpecId: ['falta agentSpecId válido'] } });
     }
-    createSession(body.agentSpecId)
+    const presented = req.get('x-uiep-approval-token');
+    const operator = authenticateApprovalOperator(presented);
+    if (presented && !operator) return void res.status(401).json({ error: 'approval_operator_unauthorized' });
+    createSession(body.agentSpecId, operator ?? undefined)
       .then((result) => {
         if (!result.ok) {
           return void res.status(result.reason === 'profile_not_resolvable' ? 422 : 404).json({
@@ -72,7 +78,7 @@ export function registerAgentRuntimeRoute(app: Express): void {
             message: (result as { message?: string }).message,
           });
         }
-        res.status(201).json(result.session);
+        res.status(201).json({ ...result.session, ...(operator ? { approvalOperator: { id: operator.id } } : {}) });
       })
       .catch((err) => {
         console.error('[UIEP] runtime_session_failed', err);
@@ -92,10 +98,11 @@ export function registerAgentRuntimeRoute(app: Express): void {
     if (typeof body.input !== 'string' || body.input.trim().length === 0) {
       return void res.status(400).json({ error: { input: ['falta el mensaje del usuario'] } });
     }
-    runAgent(sessionId, body.input)
+    const operator = authenticateApprovalOperator(req.get('x-uiep-approval-token')) ?? undefined;
+    runAgent(sessionId, body.input, operator)
       .then((result) => {
         if (!result.ok) {
-          return void res.status(result.reason === 'session_not_found' ? 404 : 413).json({ error: result.reason });
+          return void res.status(result.reason === 'session_not_found' ? 404 : result.reason === 'input_too_large' ? 413 : result.reason === 'concurrency_limit' ? 429 : result.reason === 'approval_operator_mismatch' ? 403 : 409).json({ error: result.reason });
         }
         res.json(result.record);
       })
@@ -103,6 +110,24 @@ export function registerAgentRuntimeRoute(app: Express): void {
         console.error('[UIEP] runtime_run_failed', err);
         res.status(500).json({ error: 'run_failed' });
       });
+  });
+
+  app.get('/api/runtime/sessions/:id/approvals/:runId', (req, res) => {
+    if (!guard(res, runtimeAuth(req))) return;
+    inspectSessionApproval(String(req.params.id), String(req.params.runId), authenticateApprovalOperator(req.get('x-uiep-approval-token')) ?? undefined)
+      .then(result => res.status(result.ok ? 200 : result.reason === 'approval_not_found' ? 404 : result.reason === 'approval_operator_mismatch' ? 403 : 409).json(result))
+      .catch(() => res.status(503).json({ error: 'approval_ledger_unavailable' }));
+  });
+
+  app.post('/api/runtime/sessions/:id/approvals/:runId/decision', (req, res) => {
+    if (!guard(res, runtimeAuth(req))) return;
+    const body = req.body as { digest?: unknown; decision?: unknown } | undefined;
+    if (typeof body?.digest !== 'string' || (body.decision !== 'approve' && body.decision !== 'deny') || Object.keys(body).some(key => key !== 'digest' && key !== 'decision')) {
+      return void res.status(400).json({ error: 'approval_request_invalid', executed: false });
+    }
+    decideSessionApproval(String(req.params.id), String(req.params.runId), body.digest, body.decision, authenticateApprovalOperator(req.get('x-uiep-approval-token')) ?? undefined)
+      .then(result => res.status(result.ok ? 200 : result.reason === 'approval_not_found' ? 404 : result.reason === 'approval_request_invalid' ? 400 : result.reason === 'approval_operator_mismatch' ? 403 : 409).json(result))
+      .catch(() => res.status(503).json({ error: 'approval_ledger_unavailable', executed: false }));
   });
 
   app.get('/api/runtime/sessions/:id', (req, res) => {
@@ -118,12 +143,22 @@ export function registerAgentRuntimeRoute(app: Express): void {
         if (!session) {
           return void res.status(404).json({ error: 'session_not_found' });
         }
-        res.json({ ...session, runs });
+        if (!sameApprovalOperator(session.approvalOperator, authenticateApprovalOperator(req.get('x-uiep-approval-token')) ?? undefined)) return void res.status(403).json({ error: 'approval_operator_mismatch' });
+        res.json({ ...session, ...(session.approvalOperator ? { approvalOperator: { id: session.approvalOperator.id } } : {}), runs });
       })
       .catch((err) => {
         console.error('[UIEP] runtime_session_get_failed', err);
         res.status(500).json({ error: 'session_get_failed' });
       });
+  });
+
+  app.post('/api/runtime/runs/:id/cancel', (req, res) => {
+    if (!guard(res, runtimeAuth(req))) return;
+    const executionId = String(req.params.id);
+    if (!EXECUTION_ID_RE.test(executionId)) return void res.status(400).json({ error: 'invalid_execution_id' });
+    cancelActiveAgentRun(executionId, authenticateApprovalOperator(req.get('x-uiep-approval-token')) ?? undefined)
+      .then(result => res.status(result.ok ? 202 : result.reason === 'run_not_found' ? 404 : result.reason === 'approval_operator_mismatch' ? 403 : 409).json(result.ok ? { cancelling: true } : { error: result.reason }))
+      .catch(() => res.status(503).json({ error: 'run_cancellation_unavailable' }));
   });
 
   app.get('/api/runtime/runs/:id', (req, res) => {
@@ -135,10 +170,12 @@ export function registerAgentRuntimeRoute(app: Express): void {
       return void res.status(400).json({ error: { id: ['formato de executionId inválido'] } });
     }
     loadRun(executionId)
-      .then((record) => {
+      .then(async (record) => {
         if (!record) {
           return void res.status(404).json({ error: 'run_not_found' });
         }
+        const session = await getSession(record.sessionId);
+        if (!session || !sameApprovalOperator(session.approvalOperator, authenticateApprovalOperator(req.get('x-uiep-approval-token')) ?? undefined)) return void res.status(403).json({ error: 'approval_operator_mismatch' });
         res.json(record);
       })
       .catch((err) => {

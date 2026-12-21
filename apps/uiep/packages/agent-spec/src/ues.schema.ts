@@ -39,6 +39,7 @@ export const ArtifactTypeSchema = z.enum([
   'agentic-app',
   'api-platform',
   'saas',
+  'source-project',
   'enterprise-architecture',
   'infrastructure-stack',
   'deployment-architecture',

@@ -45,30 +45,24 @@ before(async () => {
   await saveSpec(PROFILE);
 });
 
-test('catálogo: 19 tipos; 16 generables (M12+M13); saas/application/api-platform/agentic-app desde M13', () => {
-  assert.equal(getCatalog().length, 19);
-  assert.deepEqual(ARTIFACT_CATALOG.length, 19);
-  const agent = getCatalog().find((e) => e.type === 'agent')!;
-  assert.equal(agent.capabilities.generator, true);
-  assert.equal(agent.capabilities.execution, true);
-  assert.equal(agent.capabilities.validation, true);
-  const saas = getCatalog().find((e) => e.type === 'saas')!;
-  assert.equal(saas.capabilities.generator, true, 'M13: saas GENERABLE (módulos verificados + tenancy preparada)');
-  assert.equal(saas.capabilities.execution, false, 'la multi-tenancy REAL requiere ejecución aislada (M14+)');
-  const app = getCatalog().find((e) => e.type === 'application')!;
-  assert.equal(app.capabilities.generator, true, 'M13: application GENERABLE (módulos con componentRefs reales)');
-  const api = getCatalog().find((e) => e.type === 'api-platform')!;
-  assert.equal(api.capabilities.generator, true, 'M13: api-platform GENERABLE (contratos + docs determinista)');
-  assert.equal(api.capabilities.execution, false, 'los endpoints SE sirven en M14');
-  const agApp = getCatalog().find((e) => e.type === 'agentic-app')!;
-  assert.equal(agApp.capabilities.generator, true, 'M13: agentic-app GENERABLE (solo componentes ejecutables)');
-  assert.equal(agApp.capabilities.execution, false, 'la app como paquete → M14; sus componentes YA corren');
-  const mcp = getCatalog().find((e) => e.type === 'mcp-server')!;
-  assert.equal(mcp.capabilities.generator, true, 'M12: mcp-server es GENERABLE (manifiesto exportable, no despliegue)');
-  assert.equal(mcp.capabilities.execution, false, 'mcp-server NO se despliega/expone (sandbox → M14)');
-  const kb = getCatalog().find((e) => e.type === 'knowledge-base')!;
-  assert.equal(kb.capabilities.generator, true);
-  assert.equal(kb.capabilities.validation, true, 'el gate RAG valida knowledge/RAG');
+test('catálogo: 20 tipos UES con 17 generadores y capacidades verificables', () => {
+  const catalog = getCatalog();
+  assert.equal(catalog.length, 20);
+  assert.deepEqual(catalog, ARTIFACT_CATALOG);
+  assert.equal(new Set(catalog.map((entry) => entry.type)).size, catalog.length);
+  assert.equal(catalog.filter((entry) => entry.capabilities.generator).length, 17);
+  for (const type of ['agent', 'workflow', 'multi-agent-system', 'knowledge-base', 'tool-collection', 'api-platform', 'agentic-app', 'evaluation', 'harness']) {
+    const entry = catalog.find((row) => row.type === type)!;
+    assert.equal(entry.capabilities.execution, true, type + ' tiene runtime');
+    assert.ok(entry.via?.execution, type + ' declara el runtime');
+  }
+  for (const type of ['saas', 'application', 'mcp-server', 'rag-system', 'prompt-system', 'skill-pack', 'framework', 'source-project']) {
+    const entry = catalog.find((row) => row.type === type)!;
+    assert.deepEqual(entry.capabilities, { schema: true, generator: true, validation: true, execution: false }, type + ' es declarativo/exportable');
+  }
+  for (const type of ['enterprise-architecture', 'infrastructure-stack', 'deployment-architecture']) {
+    assert.deepEqual(catalog.find((entry) => entry.type === type)?.capabilities, { schema: true, generator: false, validation: false, execution: false });
+  }
 });
 
 test('registry: guardar y recuperar proyecto (última versión)', async () => {

@@ -10,6 +10,9 @@ import { ApiVersionSchema, MetadataSchema } from './common.schema';
 export const ProviderSchema = z.enum([
   'ollama',
   'openai',
+  'openrouter',
+  'nvidia',
+  'gemini',
   'anthropic',
   'azure-openai',
   'google-vertex',

@@ -20,7 +20,7 @@ export function bearerAuth(req: Request): BearerAuthState {
     return 'unauthorized';
   }
   const provided = header.slice('Bearer '.length);
-  if (provided.length !== token.length) {
+  if (Buffer.byteLength(provided) !== Buffer.byteLength(token)) {
     return 'unauthorized';
   }
   return timingSafeEqual(Buffer.from(provided), Buffer.from(token)) ? 'ok' : 'unauthorized';

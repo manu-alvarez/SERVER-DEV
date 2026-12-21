@@ -220,6 +220,22 @@ test('console: overview sin cookie → 401; con cookie → estado real del backe
   assert.ok(Array.isArray(b.profiles));
 });
 
+test('console: overview never marks a configured but unreachable model as healthy', async () => {
+  const previous = process.env.OLLAMA_BASE_URL;
+  try {
+    process.env.OLLAMA_BASE_URL = 'http://127.0.0.1:1';
+    const response = await consoleFetch('/api/console/overview');
+    assert.equal(response.status, 200);
+    const overview: any = await response.json();
+    assert.equal(overview.services.backend.ok, true);
+    assert.equal(overview.services.ollama.ok, false);
+    assert.equal(overview.services.ollama.capabilities, null);
+  } finally {
+    if (previous === undefined) delete process.env.OLLAMA_BASE_URL;
+    else process.env.OLLAMA_BASE_URL = previous;
+  }
+});
+
 test('console: tools devuelve ToolSpecs completos (permisos + adapter)', async () => {
   const r = await consoleFetch('/api/console/tools');
   assert.equal(r.status, 200);
@@ -348,4 +364,37 @@ test('sweep: run quedado en running → failed runtime_restarted (nunca simulado
   assert.equal(b.status, 'failed');
   assert.ok(String(b.errors[0]).includes('runtime_restarted'));
   assert.ok(b.finishedAt);
+});
+
+
+test('console deployment health/invoke enforce tenant binding and invalid behavior does not become static quality', async () => {
+  const { promises: fs } = await import('node:fs');
+  const path = await import('node:path');
+  const { createUser, signUserToken, USER_COOKIE_NAME } = await import('../services/iam.service');
+  const filename = path.join(process.env.DATA_DIR!, 'engineering', 'deployments.json');
+  await fs.mkdir(path.dirname(filename),{recursive:true});
+  const fixture = { deployments: [{ deploymentId:'dep-private-fixture', tenantId:'tenant-private-a',
+    artifact:{kind:'AgenticApp',id:'example-private',version:'1.0.0'},environment:'sandbox-runtime',status:'stopped',
+    config:{timeoutMs:1000},health:{lastOk:null,lastAt:null,detail:''},versions:[],deployedAt:new Date().toISOString(),updatedAt:new Date().toISOString() }] };
+  const original=JSON.stringify(fixture);
+  await fs.writeFile(filename,original);
+  process.env.UIEP_SESSION_SECRET = 'fixture-only-iam-session-secret-000000000';
+  for (const suffix of ['a','b']) assert.equal((await createUser({ username: `fixture-user-${suffix}`, password: 'fixture-password-valid', tenantId: `tenant-private-${suffix}`, role: 'operator' }, 'test')).ok, true);
+  const user = (tenantId:string) => {const username = `fixture-user-${tenantId.slice(-1)}`; return USER_COOKIE_NAME+'='+signUserToken({id:`usr-${username}`,username,tenantId,role:'operator'});};
+  const request = (tenantId:string,route:string,method='GET',body?:unknown) => fetch(base+route,{method,headers:{cookie:user(tenantId),'x-uiep-console':'1','content-type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});
+  const route='/api/console/engineering/deployments/dep-private-fixture';
+  const unavailable=await request('tenant-private-b',route+'/health');
+  assert.equal(unavailable.status,404);
+  assert.deepEqual(await unavailable.json(),{ok:false,detail:'deployment_no_encontrado'});
+  const invoke=await request('tenant-private-b',route+'/invoke','POST',{input:'must never dispatch'});
+  assert.equal(invoke.status,403); assert.equal((await invoke.json() as {error:string}).error,'isolated_workspace_required');
+  assert.equal(await fs.readFile(filename,'utf8'),original,'foreign health cannot mutate a private deployment');
+  const own=await request('tenant-private-a',route+'/health');
+  assert.equal(own.status,200);assert.equal((await own.json() as {detail:string}).detail,'deployment stopped');
+  const ownInvoke=await request('tenant-private-a',route+'/invoke','POST',{input:'fixture'});
+  assert.equal(ownInvoke.status,403);
+  const invalid=await request('tenant-private-a','/api/console/engineering/quality/Harness/fixture-harness','POST',{behavior:{}});
+  assert.equal(invalid.status,403); assert.equal((await invalid.json() as {error:string}).error,'isolated_workspace_required');
+  const adminInvalid=await consoleFetch('/api/console/engineering/quality/Harness/fixture-harness',{method:'POST',body:JSON.stringify({behavior:{}})});
+  assert.equal(adminInvalid.status,400); assert.deepEqual(await adminInvalid.json(),{error:'invalid_behavior_target'});
 });

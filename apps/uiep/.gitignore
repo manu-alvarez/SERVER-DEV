@@ -13,3 +13,13 @@ coverage/
 
 # registro local de specs (Fase 1, dev)
 backend/data/
+
+# Local Python runner and smoke outputs
+__pycache__/
+*.py[cod]
+
+# Generated Next.js static export
+/packages/ui/out/
+
+# Local runtime/test state from workspace-root starts
+/data/

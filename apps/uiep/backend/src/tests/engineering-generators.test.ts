@@ -19,7 +19,7 @@ import {
   type GenerationOutcome,
 } from '../services/engineering-generator.service';
 import { getBindings } from '../services/knowledge-store.service';
-import { listArtifactVersions, getLatestArtifact, getArtifactLifecycle } from '../services/engineering-registry.service';
+import { listArtifactVersions, getLatestArtifact, getArtifactLifecycle, getCatalog } from '../services/engineering-registry.service';
 import { getLatestSpec } from '../services/spec-registry.service';
 
 /**
@@ -62,19 +62,18 @@ after(() => {
   MOCK?.server.close();
 });
 
-test('catálogo de generadores: 16 tipos con capacidades honestas del registro', () => {
+test('catálogo de generadores: correspondencia exacta con las capacidades registradas', () => {
   const gens = listGenerators();
-  assert.equal(gens.length, 17, '12 de M12 + 4 de M13 + source-project (M17)');
-  const types = gens.map((g) => g.type);
-  for (const t of ['agent', 'workflow', 'multi-agent-system', 'prompt-system', 'tool-collection', 'knowledge-base', 'rag-system', 'mcp-server', 'skill-pack', 'evaluation', 'harness', 'framework', 'api-platform', 'application', 'agentic-app', 'saas']) {
-    assert.ok(types.includes(t), `falta el generador ${t}`);
+  assert.equal(gens.length, 17);
+  const rows = getCatalog().filter((entry) => entry.capabilities.generator);
+  assert.deepEqual(gens.map((g) => g.type).sort(), rows.map((g) => g.type).sort());
+  for (const gen of gens) {
+    assert.deepEqual(gen.capabilities, rows.find((row) => row.type === gen.type)?.capabilities);
+    assert.ok(gen.capabilities?.validation, gen.type);
   }
-  const saas = gens.find((g) => g.type === 'saas')!;
-  assert.equal(saas.capabilities?.execution, false, 'honestidad: tenancy declarativa (real → M14+)');
-  const evaluation = gens.find((g) => g.type === 'evaluation')!;
-  assert.equal(evaluation.capabilities?.execution, false, 'humildad: la ejecución de datasets → M14');
-  const harness = gens.find((g) => g.type === 'harness')!;
-  assert.equal(harness.capabilities?.execution, false);
+  const source = describeGenerator('source-project');
+  assert.equal(source?.docKind, 'SourceProject');
+  assert.equal(source?.capabilities?.execution, false, 'el código generado nunca se ejecuta en UIEP');
   assert.equal(describeGenerator('no-existe'), null);
   assert.equal(GENERATOR_ENGINE_VERSION, '1.1.0');
 });

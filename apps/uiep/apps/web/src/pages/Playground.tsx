@@ -55,6 +55,7 @@ export default function Playground(): ReactNode {
 
     /* Turno activo (polling) + runs abiertos del inspector */
   const [active, setActive] = useState<ActiveRun | null>(null)
+  const [cancellingRunId, setCancellingRunId] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   const [sendError, setSendError] = useState<string | null>(null)
   const [openRun, setOpenRun] = useState<string | null>(null)
@@ -306,8 +307,18 @@ export default function Playground(): ReactNode {
                     color="primary"
                     variant="status"
                     size="small"
-                    label={`agente trabajando… (${fmtDuration(Date.now() - active.startedAtMs)})`}
+                    label={cancellingRunId === active.executionId ? 'cancelación solicitada…' : `agente trabajando… (${fmtDuration(Date.now() - active.startedAtMs)})`}
                   />
+                  <Button size="small" color="warning" variant="outlined" disabled={cancellingRunId === active.executionId}
+                    onClick={() => {
+                      const executionId = active.executionId
+                      setCancellingRunId(executionId)
+                      setSendError(null)
+                      void api.cancelRun(executionId).catch(() => {
+                        setCancellingRunId(null)
+                        setSendError('No se pudo solicitar la cancelación. Consulta el estado; no se ha confirmado que el turno se haya detenido.')
+                      })
+                    }}>Cancelar turno</Button>
                   <Typography fontSize={12.4} color="text.secondary">
                     turno <code>{active.executionId.slice(0, 12)}…</code> — sin bloqueo: puedes recargar y reconectar
                   </Typography>

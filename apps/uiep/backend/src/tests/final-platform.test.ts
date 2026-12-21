@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { before, after, test } from 'node:test';
-import { waitForSandbox, stopAll } from './helpers/sandbox-env';
+// Configure the unique port before sandbox-env captures SANDBOX_URL.
 import './helpers/sandbox-port-4185';
+import { waitForSandbox, stopAll } from './helpers/sandbox-env';
 import { seedDefaultModelProfile } from '../services/model-gateway.service';
 import { seedDefaultToolSpecs } from '../services/tool-registry.service';
 import { startRuntimeMock } from './helpers/runtime-mock';
@@ -34,6 +35,7 @@ import { crc32, buildZip } from '../services/zip.service';
 let MOCK: { server: HttpServer; url: string } | null = null;
 
 before(async () => {
+  process.env.UIEP_SESSION_SECRET = 'fixture-only-iam-session-secret-000000000';
   assert.equal(await seedDefaultModelProfile(), 'seeded');
   assert.equal(await seedDefaultToolSpecs(), 'seeded');
   MOCK = await startRuntimeMock();
@@ -127,10 +129,10 @@ test('Deployment Engine: deploy/health/invoke/stop + rollback a versión anterio
     assert.equal(d2.deployment.versions.length, 1, 'deploy idempotente no duplica versiones');
   }
   // Health real (sandbox vivo + artefacto resoluble).
-  const h = await healthCheck('dep-m17-demo');
+  const h = await healthCheck('dep-m17-demo', admin);
   assert.equal(h.ok, true, h.detail);
   // Invoke: ejecución REAL con trazabilidad del deployment.
-  const inv = await invokeDeployment('dep-m17-demo', { input: 'turno contra el deployment', timeoutMs: 120000 });
+  const inv = await invokeDeployment('dep-m17-demo', { input: 'turno contra el deployment', timeoutMs: 120000 }, admin);
   assert.equal(inv.ok, true, JSON.stringify(inv).slice(0, 200));
   // Nueva versión del artefacto → redeploy acumula historial → rollback vuelve.
   okOf(await runGeneration('agentic-app', { ...input, description: 'v1.0.1 con nota distinta', version: '1.0.1', onConflict: 'bump' as const }));
@@ -147,7 +149,7 @@ test('Deployment Engine: deploy/health/invoke/stop + rollback a versión anterio
   // Stop + desplegar algo parado → 400 honesto.
   const stop = await stopDeployment('dep-m17-demo', admin);
   assert.equal(stop.ok, true);
-  const invStopped = await invokeDeployment('dep-m17-demo', { input: 'x' });
+  const invStopped = await invokeDeployment('dep-m17-demo', { input: 'x' }, admin);
   assert.equal(invStopped.ok, false);
   // Aislamiento: los deployments 'platform' son VISIBLES a todos (por diseño);
   // los de un tenant NO se ven desde otro tenant.
@@ -164,11 +166,21 @@ test('Deployment Engine: deploy/health/invoke/stop + rollback a versión anterio
   const visibleParaA = await listDeployments(userA);
   assert.equal(visibleParaA.some((d) => d.deploymentId === 'dep-m17-tenant-a'), true, 'A ve los suyos');
   assert.ok((await listDeployments(userA)).every((d) => d.tenantId !== 'tenant-b'));
+  // A guessed private deployment ID is not a permission grant, even for an operator.
+  const otherOperator = { ...userB, role: 'operator' as const };
+  assert.deepEqual(await healthCheck('dep-m17-tenant-a', otherOperator), { ok: false, detail: 'deployment_no_encontrado' });
+  assert.deepEqual(await invokeDeployment('dep-m17-tenant-a', { input: 'never dispatch' }, otherOperator), { ok: false, status: 404, reason: 'deployment_no_encontrado' });
+  const deniedRedeploy = await deploy({ deploymentId: 'dep-m17-tenant-a', kind: 'AgenticApp', id: appId }, otherOperator);
+  assert.equal(deniedRedeploy.ok, false, 'idempotent deploy must not leak another tenant record');
+  assert.equal((await rollbackDeployment('dep-m17-tenant-a', otherOperator)).ok, false);
+  assert.equal((await healthCheck('dep-m17-tenant-a', userA)).ok, true, 'owner can still health-check');
+  assert.equal((await healthCheck('dep-m17-tenant-a', admin)).ok, true, 'platform admin can still health-check');
+
 });
 
 /* ── Generador de código fuente determinista ────────────────────────────── */
 
-test('SourceProject: Node/Express determinista desde ApiPlatform (hash estable, deps pinneadas, NO ejecutado)', async () => {
+test('SourceProject: API Contract Lab Node determinista (NO ejecutado dentro de UIEP)', async () => {
   okOf(await runGeneration('api-platform', {
     id: 'm17-api-fuente',
     name: 'M17 API Fuente',
@@ -184,10 +196,13 @@ test('SourceProject: Node/Express determinista desde ApiPlatform (hash estable, 
   const files1 = (doc1?.spec as { files: Record<string, string>; contentHash: string }).files;
   assert.ok(files1['server.js']);
   assert.ok(files1['package.json']);
-  const pkg = JSON.parse(files1['package.json']) as { dependencies: { express: string } };
-  assert.match(pkg.dependencies.express, /^\d+\.\d+\.\d+$/, 'dependencia PINNEADA (builds reproducibles)');
-  assert.ok(files1['server.js'].includes("app.get('/api/hola'"));
-  assert.ok(files1['server.js'].includes("app.post('/api/hola'"));
+  const pkg = JSON.parse(files1['package.json']) as { dependencies?: unknown; scripts: Record<string, string> };
+  assert.equal(pkg.dependencies, undefined, 'runtime integrado de Node, sin dependencias');
+  assert.ok(pkg.scripts.test && pkg.scripts.build && pkg.scripts.start);
+  assert.ok(files1['validator.js'] && files1['public/index.html'] && files1['test/contract.test.js']);
+  const contract = JSON.parse(files1['contract.json']) as { spec: { endpoints: Array<{ method: string; path: string }> } };
+  assert.ok(contract.spec.endpoints.some(e => e.method === 'GET' && e.path === '/api/hola'));
+  assert.ok(contract.spec.endpoints.some(e => e.method === 'POST' && e.path === '/api/hola'));
   assert.ok(files1['server.js'].includes('422'));
   // Determinismo: mismo contrato → mismo contentHash; re-run → reused.
   const r2 = okOf(await runGeneration('source-project', input));

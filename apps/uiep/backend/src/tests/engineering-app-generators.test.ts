@@ -14,7 +14,9 @@ import {
   type GenerationOutcome,
 } from '../services/engineering-generator.service';
 import { generateComposition, type CompositionResult } from '../services/engineering-composition.service';
-import { getLatestArtifact, listArtifactVersions } from '../services/engineering-registry.service';
+import { getLatestArtifact, getLatestProject, listArtifactVersions } from '../services/engineering-registry.service';
+
+import { buildProjectExport } from '../services/engineering-export.service';
 
 /**
  * Misión 13 — Application & System generators (service-level):
@@ -46,7 +48,7 @@ after(() => {
   MOCK?.server.close();
 });
 
-test('motor: versión 1.1.0 y 16 generadores (12 M12 + 4 M13)', () => {
+test('motor: versión 1.1.0', () => {
   assert.equal(GENERATOR_ENGINE_VERSION, '1.1.0');
 });
 
@@ -92,7 +94,7 @@ test('api-platform: contratos tipados + openapiLike determinista + binding a age
   assert.equal(spec.auth.csrfHeader, 'x-uiep-console');
   assert.ok(spec.openapiLike.paths['/api/tickets']);
   assert.ok(spec.openapiLike.paths['/api/tickets']['post'], 'el doc incluye los DOS métodos');
-  assert.ok((r.warnings ?? []).some((w) => w.includes('M14')), 'advertencia honesta: el servidor de endpoints → M14');
+  assert.ok((r.warnings ?? []).some((w) => w.includes('sandbox')), 'advertencia honesta: endpoints aislados en sandbox');
   // Idempotencia.
   const r2 = okOf(await runGeneration('api-platform', input));
   assert.equal(r2.reused, true);
@@ -173,7 +175,7 @@ test('agentic-app: SOLO componentes ejecutables; subgenera agente y registra hij
   const spec = doc?.spec as { agents: Array<{ agentSpecId: string }>; guardrails: { maxIterations: number } };
   assert.equal(spec.agents.length, 2);
   assert.equal(spec.guardrails.maxIterations, 4);
-  assert.ok((r.warnings ?? []).some((w) => w.includes('ejecutables')), 'honestidad: los componentes SÍ corren hoy');
+  assert.ok((r.warnings ?? []).some((w) => w.includes('sandbox') && w.includes('runtimes')), 'honestidad: app aislada y componentes ejecutables');
   const r2 = okOf(await runGeneration('agentic-app', input));
   assert.equal(r2.reused, true);
   // Fail-closed: workflow inexistente, tool inexistente, knowledge inexistente.
@@ -215,7 +217,7 @@ test('saas: módulos verificados + roles + tenancy preparada; fail-closed comple
   assert.equal(spec.tenancy.roles.length, 3);
   const r2 = okOf(await runGeneration('saas', input));
   assert.equal(r2.reused, true);
-  assert.ok((r2.warnings ?? []).some((w) => w.includes('PREPARADA')), 'honestidad: tenancy declarativa');
+  assert.ok((r2.warnings ?? []).some((w) => w.includes('no dispone de runtime') && w.includes('tenancy')), 'honestidad: tenancy declarativa');
   const badRef = await runGeneration('saas', { name: 'M13 SaaS Roto', entryModule: 'app', modules: [{ ref: 'app', kind: 'application', componentRef: { kind: 'Application', id: 'fantasma' } }] });
   assert.equal(badRef.ok, false);
   if (!badRef.ok) {
@@ -328,4 +330,40 @@ test('registros M13: los 5 nuevos tipos quedan en el registro con procedencia', 
     const doc = (await getLatestArtifact(entry.kind, entry.id))!;
     assert.ok(doc, `artefacto ${entry.kind} registrado`);
   }
+});
+
+// SourceProject was generated previously but could not appear in a UES v1
+// composition. Exercise the additive type through generation and export.
+test('UES v1: composición de ApiPlatform y SourceProject exportable sin ejecutar código generado', async () => {
+  const project = {
+    apiVersion: 'uiep.io/ues/v1',
+    kind: 'Project',
+    metadata: { id: 'm17-ues-source', name: 'Source project composition', version: '1.0.0' },
+    artifacts: [
+      {
+        ref: 'api', type: 'api-platform', generate: {
+          id: 'm17-ues-api', name: 'Source API', endpoints: [{ id: 'hola', method: 'GET', path: '/api/hola', summary: 'saludo' }],
+        },
+      },
+      {
+        ref: 'code', type: 'source-project', dependencies: [{ ref: 'api' }],
+        generate: { apiId: '$ref:api' },
+      },
+    ],
+  };
+  const result = await generateComposition(project);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  if (!result.ok) return;
+  const code = result.artifacts.find((entry) => entry.ref === 'code');
+  assert.equal(code?.specRef.kind, 'SourceProject');
+  assert.equal(code?.specRef.id, 'src-m17-ues-api');
+  const persisted = await getLatestProject('m17-ues-source');
+  assert.equal(persisted?.artifacts.find((entry) => entry.ref === 'code')?.type, 'source-project');
+  const exported = await buildProjectExport('m17-ues-source');
+  assert.equal(exported.ok, true);
+  if (!exported.ok) return;
+  assert.ok(Object.keys(exported.bundle.documents).some((path) => path.startsWith('artifacts/SourceProject/')));
+  const again = await generateComposition(project);
+  assert.equal(again.ok, true);
+  if (again.ok) assert.ok(again.artifacts.every((entry) => entry.action === 'reused-generated'));
 });

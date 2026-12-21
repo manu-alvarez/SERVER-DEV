@@ -32,12 +32,16 @@ export type RunStatus =
   | 'requires_approval'
   | 'failed'
   | 'timeout'
+  | 'cancelled'
   | 'max_iterations_reached';
 
 export interface SessionMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
   content: string;
   toolName?: string;
+  /** Optional for sessions stored before tool-call correlation was introduced. */
+  toolCalls?: Array<{ name: string; arguments: unknown; id?: string }>;
+  toolCallId?: string;
   at: string;
 }
 
@@ -45,6 +49,7 @@ export interface AgentRunRecord {
   executionId: string;
   sessionId: string;
   agentSpecId: string;
+  parentExecutionId?: string;
   /** Documento AgentSpec v1 ejecutado (sin secretos por diseño del contrato). */
   agentSpec: unknown;
   profileUsed: {
@@ -59,7 +64,12 @@ export interface AgentRunRecord {
   status: RunStatus;
   result: {
     text?: string;
-    toolExecutions: Array<{ name: string; ok: boolean; error?: string; result?: unknown }>;
+    /** Digest of a locked, non-executed approval batch, if present. */
+    approvalRequest?: { digest: string; executionSupported: boolean; blockingReason?: string };
+    delegations?: Array<{ agentSpecId: string; sessionId: string; executionId: string; status: RunStatus; report?: string }>;
+    teamUsage?: { childrenDispatched: number; modelCalls: number; reservedOutputTokens: number; reservedInputChars: number; usageComplete: boolean };
+    approvalExecution?: { status: 'readonly_batch_completed_no_agent_resume'; resultDigest: string };
+    toolExecutions: Array<{ name: string; toolCallId?: string; ok: boolean; error?: string; result?: unknown }>;
     iterations: number;
     durationMs?: number;
     /** Fase 5: fragmentos de conocimiento inyectados en el turno (trazabilidad
@@ -76,10 +86,15 @@ export interface AgentRunRecord {
   finishedAt?: string;
 }
 
+export interface ApprovalOperatorIdentity { id: string; fingerprint: string }
+
 export interface AgentSessionRecord {
   sessionId: string;
   agentSpecId: string;
   profileId: string;
+  approvalOperator?: ApprovalOperatorIdentity;
+  /** Delegated child sessions are evidence only, not public runtime entrypoints. */
+  delegatedFrom?: { parentSessionId: string; parentExecutionId: string };
   createdAt: string;
   messages: SessionMessage[];
   runExecutionIds: string[];

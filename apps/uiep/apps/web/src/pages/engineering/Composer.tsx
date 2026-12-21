@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Alert, Box, Button, Chip, Divider, FormControl, IconButton, InputLabel, MenuItem, Paper, Select, Stack, TextField, Tooltip, Typography } from '@mui/material'
 import { ReactFlow, Background, Controls, type Edge as FlowEdge, type Node as FlowNode, MarkerType } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
@@ -6,8 +6,11 @@ import AddIcon from '@mui/icons-material/AddCircleOutline'
 import DeleteIcon from '@mui/icons-material/DeleteOutline'
 import PlayIcon from '@mui/icons-material/PlayCircleOutline'
 import RefreshIcon from '@mui/icons-material/RefreshRounded'
-import { api, type CompositionArtifactResult, type ProjectGraph } from '../../lib/api'
-import { graphToView, topoSortDraft } from '../../lib/engineering'
+import DownloadIcon from '@mui/icons-material/DownloadRounded'
+import { Link, useSearchParams } from 'react-router-dom'
+import { api, type CompositionArtifactResult, type ProjectGraph, type ProjectSummary } from '../../lib/api'
+import { downloadBlob, graphToView, topoSortDraft } from '../../lib/engineering'
+import { allReferences, KIND_TYPES, latestComposable, normalizeProjectGraph, readReference, referenceKey, referenceQuery, type RegisteredReference } from '../../lib/engineering-references'
 import { JsonBox, Panel, SectionHeader } from './shared'
 
 /**
@@ -17,7 +20,7 @@ import { JsonBox, Panel, SectionHeader } from './shared'
  * (GET /projects/:id/graph). Componer = POST /compositions del backend.
  */
 
-const TYPES = ['agent', 'workflow', 'multi-agent-system', 'prompt-system', 'tool-collection', 'knowledge-base', 'rag-system', 'mcp-server', 'skill-pack', 'evaluation', 'harness', 'framework', 'api-platform', 'application', 'agentic-app', 'saas']
+const TYPES = ['agent', 'workflow', 'multi-agent-system', 'prompt-system', 'tool-collection', 'knowledge-base', 'rag-system', 'mcp-server', 'skill-pack', 'evaluation', 'harness', 'framework', 'api-platform', 'application', 'agentic-app', 'saas', 'source-project']
 
 interface DraftArtifact {
   ref: string
@@ -30,12 +33,19 @@ interface DraftArtifact {
   deps: string
 }
 
-const EMPTY_ROW: DraftArtifact = { ref: '', type: 'agent', mode: 'specRef', kind: 'Agent', id: '', version: '', generateJson: '{}', deps: '' }
+const EMPTY_ROW: DraftArtifact = { ref: 'artefacto-1', type: 'agent', mode: 'specRef', kind: 'Agent', id: '', version: '', generateJson: '{}', deps: '' }
 
 export default function Composer(): ReactNode {
-  const [projects, setProjects] = useState<Array<{ id: string; version?: string; lifecycle?: string; artifacts?: number }>>([])
-  const [selectedProject, setSelectedProject] = useState<string | null>(null)
+  const [params]=useSearchParams()
+  const requested=readReference(params)
+  const requestedKey=requested?referenceKey(requested):''
+  const [projects, setProjects] = useState<ProjectSummary[]>([])
+  const [refs,setRefs]=useState<RegisteredReference[]>([])
+  const [refsError,setRefsError]=useState<string|null>(null)
+  const [refsReady,setRefsReady]=useState(false)
+  const [selectedProject, setSelectedProject] = useState<{id:string;version:string} | null>(null)
   const [graph, setGraph] = useState<ProjectGraph | null>(null)
+  const graphRequest=useRef(0)
   const [graphError, setGraphError] = useState<string | null>(null)
 
   const [metaId, setMetaId] = useState('')
@@ -43,44 +53,64 @@ export default function Composer(): ReactNode {
   const [metaVersion, setMetaVersion] = useState('1.0.0')
   const [rows, setRows] = useState<DraftArtifact[]>([{ ...EMPTY_ROW }])
   const [composing, setComposing] = useState(false)
+  const [exporting, setExporting] = useState(false)
+  const [composedProject, setComposedProject] = useState<{ id: string; version: string } | null>(null)
   const [composed, setComposed] = useState<CompositionArtifactResult[] | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   const loadProjects = useCallback(() => {
-    api.eng
-      .projects()
-      .then((r) => setProjects(Array.isArray(r) ? r : r.projects ?? []))
-      .catch(() => setProjects([]))
+    api.eng.projects().then(r=>setProjects(Array.isArray(r)?r:r.projects??[])).catch(()=>setGraphError('No se pudieron cargar los proyectos.'))
+    setRefsReady(false);setRefsError(null)
+    Promise.all([api.eng.artifacts(),api.specs.list()]).then(([a,b])=>{setRefs(latestComposable(allReferences(a.artifacts,b)));setRefsReady(true)}).catch(()=>{setRefs([]);setRefsError('No se pudieron cargar las referencias registradas; reutilización deshabilitada.')})
   }, [])
+  useEffect(loadProjects,[loadProjects])
 
-  useEffect(loadProjects, [loadProjects])
-
-  const loadGraph = useCallback((id: string) => {
-    setSelectedProject(id)
-    setGraphError(null)
-    api.eng
-      .projectGraph(id)
-      .then(setGraph)
-      .catch(() => setGraphError('No se pudo cargar el grafo del proyecto.'))
-  }, [])
+  const loadGraph = useCallback(async (id:string,version:string) => {
+    const requestId=++graphRequest.current
+    setSelectedProject({id,version});setGraph(null);setGraphError(null)
+    try{
+      const doc=await api.eng.project(id)
+      if(doc.metadata.version!==version)throw Error('El grafo del backend solo está disponible para la versión actual. Puedes exportar la versión histórica sin sustituirla.')
+      const report=await api.eng.projectGraph(id)
+      const recheck=await api.eng.project(id)
+      if(recheck.metadata.version!==version)throw Error('El proyecto cambió durante la consulta; vuelve a seleccionar.')
+      if(graphRequest.current===requestId)setGraph(normalizeProjectGraph(doc,report,{id,version}))
+    }catch(e){if(graphRequest.current===requestId)setGraphError((e as Error).message||'No se pudo cargar el grafo del proyecto.')}
+  },[])
+  useEffect(()=>{
+    if(!requested)return
+    if(requested.kind==='Project'){void loadGraph(requested.id,requested.version);return}
+    const type=KIND_TYPES[requested.kind]
+    if(type)setRows([{...EMPTY_ROW,ref:requested.id.slice(0,64),type,kind:requested.kind,id:requested.id,version:requested.version}])
+    else setError('El tipo solicitado no admite una referencia de composición.')
+  },[requestedKey,loadGraph])
 
   const topo = useMemo(() => topoSortDraft(rows.map((r) => ({ ref: r.ref, dependencies: (r.deps || '').split(',').map((d) => d.trim()).filter(Boolean).map((ref) => ({ ref })) }))), [rows])
+
+  const latestKeys=useMemo(()=>new Set(refs.map(referenceKey)),[refs])
+  const rowValid=rows.every(r=>!!r.ref.trim()&&(r.mode==='generate'||(refsReady&&latestKeys.has(referenceKey(r))&&KIND_TYPES[r.kind]===r.type)))
+  const refsUnique=new Set(rows.map(r=>r.ref)).size===rows.length
+  const dependenciesValid=rows.every(r=>r.deps.split(',').filter(Boolean).every(dep=>dep!==r.ref&&rows.some(other=>other.ref===dep)))
+  const canCompose=topo.ok&&rowValid&&refsUnique&&dependenciesValid&&!!metaId
+  const nextRow=()=>{let index=rows.length+1;while(rows.some(r=>r.ref===`artefacto-${index}`))index++;setRows(rs=>[...rs,{...EMPTY_ROW,ref:`artefacto-${index}`}])}
 
   const patchRow = (idx: number, patch: Partial<DraftArtifact>) => {
     setRows((rs) => rs.map((r, i) => (i === idx ? { ...r, ...patch } : r)))
   }
 
   const compose = async () => {
+    if(!canCompose)return
     setComposing(true)
     setError(null)
     setComposed(null)
+    setComposedProject(null)
     try {
       const artifacts = rows.map((r) => ({
         ref: r.ref,
         type: r.type,
         dependencies: (r.deps || '').split(',').map((d) => d.trim()).filter(Boolean).map((ref) => ({ ref })),
         ...(r.mode === 'specRef'
-          ? { specRef: { id: r.id, kind: r.kind, ...(r.version ? { version: r.version } : {}) } }
+          ? { specRef: { id: r.id, kind: r.kind, version: r.version } }
           : { generate: JSON.parse(r.generateJson || '{}') as Record<string, unknown> }),
       }))
       const project = {
@@ -91,8 +121,9 @@ export default function Composer(): ReactNode {
       }
       const r = await api.eng.compose(project)
       setComposed(r.artifacts)
+      setComposedProject({ id: r.projectId, version: r.version })
       loadProjects()
-      loadGraph(r.projectId)
+      void loadGraph(r.projectId,r.version)
     } catch (e) {
       const payload = (e as { payload?: { error?: unknown; details?: unknown } }).payload
       setError(JSON.stringify(payload ?? (e as Error).message).slice(0, 400))
@@ -148,11 +179,11 @@ export default function Composer(): ReactNode {
           <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" sx={{ mb: 2 }}>
             {projects.map((p) => (
               <Chip
-                key={p.id}
+                key={p.id+'@'+p.version}
                 label={`${p.id}${p.version ? ` @${p.version}` : ''}`}
-                onClick={() => loadGraph(p.id)}
-                variant={selectedProject === p.id ? 'filled' : 'outlined'}
-                color={selectedProject === p.id ? 'primary' : 'default'}
+                onClick={() => {if(p.version)void loadGraph(p.id,p.version)}}
+                variant={selectedProject?.id === p.id && selectedProject?.version === p.version ? 'filled' : 'outlined'}
+                color={selectedProject?.id === p.id && selectedProject?.version === p.version ? 'primary' : 'default'}
                 size="small"
               />
             ))}
@@ -167,7 +198,9 @@ export default function Composer(): ReactNode {
             </ReactFlow>
           </Box>
         )}
-        {graphError && <Alert severity="error" sx={{ mb: 2 }}>{graphError}</Alert>}
+        {selectedProject&&<Stack direction="row" spacing={1} alignItems="center" sx={{mb:1}}><Chip label={selectedProject.id+'@'+selectedProject.version}/><Button component={Link} to={'/engineering/export'+referenceQuery({kind:'Project',...selectedProject})}>Exportar versión</Button></Stack>}
+        {graphError && <Alert severity="warning" sx={{ mb: 2 }}>{graphError}</Alert>}
+        {refsError&&<Alert severity="error">{refsError}</Alert>}
 
         <Divider sx={{ my: 2 }}>
           <Typography variant="caption" color="text.secondary">NUEVA COMPOSICIÓN</Typography>
@@ -185,7 +218,7 @@ export default function Composer(): ReactNode {
               <TextField size="small" label="ref" value={r.ref} onChange={(e) => patchRow(i, { ref: e.target.value })} sx={{ maxWidth: 140 }} slotProps={{ input: { sx: { fontFamily: 'ui-monospace, Menlo, monospace' } } }} />
               <FormControl size="small" sx={{ maxWidth: 190 }}>
                 <InputLabel>tipo</InputLabel>
-                <Select label="tipo" value={r.type} onChange={(e) => patchRow(i, { type: e.target.value })}>
+                <Select label="tipo" value={r.type} onChange={(e) => patchRow(i, { type: e.target.value, id:'',kind:'',version:'' })}>
                   {TYPES.map((t) => (
                     <MenuItem key={t} value={t}>{t}</MenuItem>
                   ))}
@@ -198,7 +231,9 @@ export default function Composer(): ReactNode {
                   <MenuItem value="generate">generate (crear)</MenuItem>
                 </Select>
               </FormControl>
-              <TextField size="small" label="dependencias (refs,)" value={r.deps} onChange={(e) => patchRow(i, { deps: e.target.value })} sx={{ maxWidth: 200 }} slotProps={{ input: { sx: { fontFamily: 'ui-monospace, Menlo, monospace' } } }} />
+              <FormControl size="small" sx={{minWidth:180}}><InputLabel>Dependencias</InputLabel><Select multiple label="Dependencias" value={r.deps.split(',').filter(Boolean)} onChange={e=>patchRow(i,{deps:(typeof e.target.value==='string'?e.target.value.split(','):e.target.value).join(',')})}>
+                {rows.filter((other,j)=>j!==i&&other.ref).map(other=><MenuItem key={other.ref} value={other.ref}>{other.ref}</MenuItem>)}
+              </Select></FormControl>
               {rows.length > 1 && (
                 <Tooltip title="Quitar">
                   <IconButton onClick={() => setRows((rs) => rs.filter((_, j) => j !== i))} size="small">
@@ -208,10 +243,16 @@ export default function Composer(): ReactNode {
               )}
             </Stack>
             {r.mode === 'specRef' ? (
-              <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ mt: 1 }}>
-                <TextField size="small" label="kind" value={r.kind} onChange={(e) => patchRow(i, { kind: e.target.value })} sx={{ maxWidth: 170 }} />
-                <TextField size="small" label="id registrado" value={r.id} onChange={(e) => patchRow(i, { id: e.target.value })} slotProps={{ input: { sx: { fontFamily: 'ui-monospace, Menlo, monospace' } } }} />
-                <TextField size="small" label="versión (opcional)" value={r.version} onChange={(e) => patchRow(i, { version: e.target.value })} sx={{ maxWidth: 140 }} />
+              <Stack spacing={1} sx={{mt:1}}>
+                <TextField size="small" select fullWidth label="Referencia registrada (versión actual del backend)" value={r.id&&r.version?referenceKey(r):''} onChange={e=>{
+                  const chosen=refs.find(x=>referenceKey(x)===e.target.value)
+                  if(chosen)patchRow(i,{kind:chosen.kind,id:chosen.id,version:chosen.version,ref:r.ref||chosen.id})
+                }}>
+                  <MenuItem value="" disabled>{refsReady?'Selecciona una referencia':'Cargando referencias…'}</MenuItem>
+                  {!!r.id&&!!r.version&&!latestKeys.has(referenceKey(r))&&<MenuItem value={referenceKey(r)} disabled>{referenceKey(r)} (no disponible para reutilizar)</MenuItem>}
+                  {refs.filter(x=>KIND_TYPES[x.kind]===r.type).map(x=><MenuItem key={referenceKey(x)} value={referenceKey(x)}>{x.name??x.id} · {referenceKey(x)}</MenuItem>)}
+                </TextField>
+                {refsReady&&r.id&&r.version&&!latestKeys.has(referenceKey(r))&&<Alert severity="warning">Se mantiene la referencia histórica solicitada. El backend de composición solo reutiliza la versión actual; selecciona otra explícitamente si quieres continuar.</Alert>}
               </Stack>
             ) : (
               <TextField
@@ -231,12 +272,13 @@ export default function Composer(): ReactNode {
         ))}
 
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5} sx={{ alignItems: { sm: 'center' } }}>
-          <Button variant="outlined" size="small" startIcon={<AddIcon />} onClick={() => setRows((rs) => [...rs, { ...EMPTY_ROW }])}>
+          <Button variant="outlined" size="small" startIcon={<AddIcon />} onClick={nextRow}>
             Añadir artefacto
           </Button>
-          <Button variant="contained" startIcon={<PlayIcon />} disabled={composing || !topo.ok || !metaId} onClick={compose}>
+          <Button variant="contained" startIcon={<PlayIcon />} disabled={composing || !canCompose} onClick={compose}>
             {composing ? 'Componiendo…' : 'Componer proyecto'}
           </Button>
+          {(!rowValid||!refsUnique||!dependenciesValid)&&<Typography variant="caption" color="warning.main">Completa referencias actuales, refs únicas y dependencias válidas.</Typography>}
           <Chip
             size="small"
             variant="outlined"
@@ -254,6 +296,18 @@ export default function Composer(): ReactNode {
         {composed && (
           <Alert severity="success" sx={{ mt: 2 }}>
             Proyecto registrado — {composed.map((a) => `${a.ref}:${a.action}`).join(' · ')}
+            {composedProject && <Button variant="outlined" size="small" startIcon={<DownloadIcon />} disabled={exporting}
+              sx={{ display: 'flex', mt: 1 }} onClick={async () => {
+                setExporting(true); setError(null)
+                try {
+                  const exp = await api.eng.exportProject(composedProject.id, true, composedProject.version)
+                  if (!exp.zip) throw new Error('ZIP no disponible')
+                  downloadBlob(await api.eng.exportBlob(exp.zip), exp.zip)
+                } catch { setError('No se pudo descargar el proyecto; sigue registrado en Export Center.') }
+                finally { setExporting(false) }
+              }}>
+              {exporting ? 'Preparando ZIP…' : 'Descargar proyecto ZIP'}
+            </Button>}
           </Alert>
         )}
       </Panel>

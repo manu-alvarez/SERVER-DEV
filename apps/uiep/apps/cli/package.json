@@ -10,7 +10,8 @@
     "dev": "tsc --watch",
     "lint": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
-    "clean": "rm -rf dist"
+    "clean": "rm -rf dist",
+    "test:generated": "node --test tests/generated-openai.test.cjs tests/generated-langgraph.test.cjs tests/generated-n8n.test.cjs tests/generated-crewai.test.cjs"
   },
   "dependencies": {
     "@uiep/design-engine": "workspace:*",

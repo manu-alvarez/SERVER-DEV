@@ -14,8 +14,9 @@ import { registerWorkflowRoutes } from './routes/workflows';
 import { registerMcpServer } from './routes/mcp-server';
 import { registerHooksRoute } from './routes/hooks';
 import { registerObservabilityRoute } from './routes/observability';
-import { registerConsoleRoute } from './routes/console';
+import { registerConsoleRoute, requireStagingAdmin } from './routes/console';
 import { registerRunnerRoute } from './routes/runner';
+import { bearerAuth } from './services/bearer-guard';
 
 /**
  * createApp — construye la aplicación Express sin abrir socket (independiente
@@ -39,14 +40,16 @@ import { registerRunnerRoute } from './routes/runner';
  */
 const PRODUCTION_TRUST_PROXY = '172.20.0.0/16';
 
-export function createApp(options: { trustProxy?: string | number | boolean } = {}) {
+export function createApp(options: { trustProxy?: string | number | boolean; protectLegacy?: boolean } = {}) {
   const app = express();
   app.disable('x-powered-by');
   // req.ip = IP real del cliente (registrada por Traefik) cuando la petición
   // llega desde la subred confiable → rate-limit por cliente, no por proxy.
   app.set('trust proxy', options.trustProxy ?? PRODUCTION_TRUST_PROXY);
   app.use(helmet());
-  app.use(cors({ origin: '*', credentials: true }));
+  // Production private entry has no cross-origin browser API. Legacy harnesses
+  // retain their historical contract (not a public deployment).
+  if (!options.protectLegacy) app.use(cors({ origin: '*', credentials: true }));
   app.use(express.json({ limit: '2mb' }));
 
   const limiter = rateLimit({
@@ -57,6 +60,13 @@ export function createApp(options: { trustProxy?: string | number | boolean } = 
   });
   app.use(limiter);
 
+  if (options.protectLegacy) {
+    // These historical endpoints share the platform owner's data; never grant
+    // access based on an ordinary tenant cookie. Browser mutations need CSRF.
+    app.use(['/api/specs', '/api/profiles', '/api/generate', '/api/templates', '/api/mcp'], (req, res, next) => {
+      if (bearerAuth(req) === 'ok' || requireStagingAdmin(req, res)) next();
+    });
+  }
   registerHealthRoute(app);
   registerGenerateRoute(app);
   registerTemplatesRoute(app);

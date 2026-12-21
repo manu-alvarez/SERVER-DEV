@@ -62,6 +62,11 @@ async function writeAll(deployments: DeploymentRecord[]): Promise<void> {
 
 export type DeploymentError = { ok: false; status: 400 | 403 | 404 | 503; reason: string };
 
+/** Same tenant visibility rule used by deployment listing, with explicit principal. */
+function canAccessDeployment(principal: UserPrincipal, dep: DeploymentRecord): boolean {
+  return principal.via === 'console-admin' || (dep.tenantId !== PLATFORM_TENANT && dep.tenantId === principal.tenantId);
+}
+
 /** Despliega (o actualiza) un artefacto ejecutable en el entorno sandbox. */
 export async function deploy(
   input: { deploymentId?: string; kind: 'AgenticApp' | 'ApiPlatform'; id: string; version?: string; timeoutMs?: number },
@@ -96,12 +101,12 @@ export async function deploy(
   const run = mutex.then(async () => {
     const all = await readAll();
     const existing = all.find((d) => d.deploymentId === deploymentId);
-    if (existing && existing.status === 'deployed' && existing.artifact.version === resolvedVersion) {
-      return { ok: true as const, deployment: existing }; // idempotente
-    }
-    // Aislamiento por tenant: solo admin o mismo tenant.
-    if (existing && existing.tenantId !== PLATFORM_TENANT && existing.tenantId !== principal.tenantId && principal.role !== 'admin' && principal.via !== 'console-admin') {
+    // Authorization must precede even an idempotent return of an existing record.
+    if (existing && !canAccessDeployment(principal, existing)) {
       return { ok: false as const, status: 403 as const, reason: 'tenant_distinto' };
+    }
+    if (existing && existing.status === 'deployed' && existing.artifact.kind === input.kind && existing.artifact.id === input.id && existing.artifact.version === resolvedVersion) {
+      return { ok: true as const, deployment: existing }; // idempotente
     }
     const now = new Date().toISOString();
     const record: DeploymentRecord = existing ?? {
@@ -143,7 +148,7 @@ export async function stopDeployment(deploymentId: string, principal: UserPrinci
     if (!dep) {
       return { ok: false, reason: 'deployment_no_encontrado' };
     }
-    if (dep.tenantId !== PLATFORM_TENANT && dep.tenantId !== principal.tenantId && principal.role !== 'admin' && principal.via !== 'console-admin') {
+    if (!canAccessDeployment(principal, dep)) {
       return { ok: false, reason: 'tenant_distinto' };
     }
     dep.status = 'stopped';
@@ -160,7 +165,7 @@ export async function stopDeployment(deploymentId: string, principal: UserPrinci
 export async function rollbackDeployment(deploymentId: string, principal: UserPrincipal): Promise<{ ok: true; deployment: DeploymentRecord } | DeploymentError> {
   const all = await readAll();
   const dep = all.find((d) => d.deploymentId === deploymentId);
-  if (!dep) {
+  if (!dep || !canAccessDeployment(principal, dep)) {
     return { ok: false, status: 404, reason: 'deployment_no_encontrado' };
   }
   const seen = dep.versions.map((v) => v.version);
@@ -172,10 +177,10 @@ export async function rollbackDeployment(deploymentId: string, principal: UserPr
 }
 
 /** Health check REAL: sandbox vivo + artefacto resoluble en su versión. */
-export async function healthCheck(deploymentId: string): Promise<{ ok: boolean; detail: string }> {
+export async function healthCheck(deploymentId: string, principal: UserPrincipal): Promise<{ ok: boolean; detail: string }> {
   const all = await readAll();
   const dep = all.find((d) => d.deploymentId === deploymentId);
-  if (!dep) {
+  if (!dep || !canAccessDeployment(principal, dep)) {
     return { ok: false, detail: 'deployment_no_encontrado' };
   }
   if (dep.status !== 'deployed') {
@@ -204,14 +209,14 @@ async function updateHealth(dep: DeploymentRecord, ok: boolean, detail: string):
   }
 }
 
-/** Lista con aislamiento por tenant (los 'platform' los ve todo el mundo). */
+/** Deployment platform records are private to the platform console; tenant sessions see only their own. */
 export async function listDeployments(principal?: UserPrincipal): Promise<DeploymentRecord[]> {
   const all = await readAll();
-  if (!principal || principal.via === 'console-admin' || principal.role === 'admin') {
+  if (!principal || principal.via === 'console-admin') {
     return all.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
   return all
-    .filter((d) => d.tenantId === PLATFORM_TENANT || d.tenantId === principal.tenantId)
+    .filter((d) => d.tenantId !== PLATFORM_TENANT && d.tenantId === principal.tenantId)
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
@@ -220,9 +225,9 @@ export async function getDeployment(deploymentId: string): Promise<DeploymentRec
 }
 
 /** Invoca un deployment desplegado (atajo del Execution Center con trazabilidad de deployment). */
-export async function invokeDeployment(deploymentId: string, invocation: Record<string, unknown>): Promise<{ ok: true; run: ExecutionRecord } | DeploymentError> {
+export async function invokeDeployment(deploymentId: string, invocation: Record<string, unknown>, principal: UserPrincipal): Promise<{ ok: true; run: ExecutionRecord } | DeploymentError> {
   const dep = await getDeployment(deploymentId);
-  if (!dep) {
+  if (!dep || !canAccessDeployment(principal, dep)) {
     return { ok: false, status: 404, reason: 'deployment_no_encontrado' };
   }
   if (dep.status !== 'deployed') {

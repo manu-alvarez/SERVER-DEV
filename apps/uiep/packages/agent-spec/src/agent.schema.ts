@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ApiVersionSchema, MetadataSchema, ToolRefSchema } from './common.schema';
+import { ApiVersionSchema, EntityIdSchema, MetadataSchema, ToolRefSchema } from './common.schema';
 
 export const MemoryStrategySchema = z.enum([
   'none',
@@ -48,6 +48,22 @@ export const AgentSpecV1Schema = z.object({
         .object({
           mode: OrchestrationModeSchema.default('single-agent'),
           maxIterations: z.number().int().min(1).max(200).default(8),
+          /** One-level, explicit supervised text handoffs. No dynamic delegation. */
+          team: z.object({
+            handoffs: z.array(z.object({
+              agentSpecId: EntityIdSchema,
+              task: z.string().min(1).max(2000),
+              includeUserInput: z.boolean().default(false),
+            }).strict()).min(1).max(4),
+            maxDelegations: z.number().int().min(1).max(4).default(2),
+            maxDepth: z.literal(1).default(1),
+            maxChildTurns: z.literal(1).default(1),
+            childOutputTokens: z.number().int().min(16).max(1024).default(256),
+            supervisorOutputTokens: z.number().int().min(16).max(1024).default(256),
+            maxTotalOutputTokens: z.number().int().min(32).max(4096).default(1024),
+            maxTotalInputChars: z.number().int().min(512).max(100000).default(24000),
+            maxReportChars: z.number().int().min(128).max(16000).default(4000),
+          }).strict().optional(),
         })
         .default({ mode: 'single-agent', maxIterations: 8 }),
       security: z

@@ -37,6 +37,29 @@ export const PromptCompositionStepSchema = z.object({
   inputs: z.record(z.string().max(64), z.string().max(4000)).default({}),
 });
 
+/* Deterministic literal guardrails and fixtures for the portable renderer.
+ * These are not semantic/model evaluations or authorization policies. */
+const PromptValueSchema = z.union([z.string().max(8000), z.number().finite(), z.boolean()]);
+const PromptLiteralListSchema = z.array(z.string().min(1).max(500)).max(12);
+export const PromptRenderPolicySchema = z.object({
+  maxOutputChars: z.number().int().min(1).max(64_000).optional(),
+  requiredIncludes: PromptLiteralListSchema.optional(),
+  forbiddenIncludes: PromptLiteralListSchema.optional(),
+});
+export const PromptFixtureSchema = z.object({
+  name: z.string().min(1).max(80),
+  targetKind: z.enum(['prompt', 'composition']),
+  targetId: EntityIdSchema,
+  vars: z.record(z.string().regex(/^[a-z][a-zA-Z0-9_]{0,31}$/), PromptValueSchema).refine(v => Object.keys(v).length <= 32).default({}),
+  expected: z.string().max(20_000).optional(),
+  contains: PromptLiteralListSchema.optional(),
+  excludes: PromptLiteralListSchema.optional(),
+  expectError: z.enum(['unknown_target', 'missing_variable', 'unknown_variable', 'type_mismatch', 'missing_reference', 'output_limit', 'policy_required', 'policy_forbidden']).optional(),
+}).superRefine((f, ctx) => {
+  const hasOutputChecks = f.expected !== undefined || Boolean(f.contains?.length) || Boolean(f.excludes?.length);
+  if (hasOutputChecks === (f.expectError !== undefined)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['expected'], message: 'define comprobaciones de salida o expectError, no ambos ni ninguno' });
+});
+
 export const PromptSystemV1Schema = z
   .object({
     apiVersion: EngineeringApiVersionSchema,
@@ -45,6 +68,8 @@ export const PromptSystemV1Schema = z
     spec: z.object({
       prompts: z.array(PromptTemplateSchema).min(1).max(64),
       compositions: z.array(z.object({ id: EntityIdSchema, steps: z.array(PromptCompositionStepSchema).min(1).max(16) })).max(16).default([]),
+      renderPolicy: PromptRenderPolicySchema.optional(),
+      fixtures: z.array(PromptFixtureSchema).max(50).optional(),
     }),
   })
   .superRefine((doc, ctx) => {
@@ -54,6 +79,14 @@ export const PromptSystemV1Schema = z
         ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['spec', 'prompts'], message: `prompt duplicado: ${p.id}` });
       }
       ids.add(p.id);
+      const variableNames = new Set<string>();
+      for (const v of p.variables) {
+        if (variableNames.has(v.name)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['spec', 'prompts'], message: p.id + ': variable duplicada ' + v.name });
+        variableNames.add(v.name);
+        if (v.default !== undefined && (typeof v.default !== v.type || (v.type === 'number' && !Number.isFinite(v.default))))
+          ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['spec', 'prompts'], message: p.id + ': default incompatible con tipo de ' + v.name });
+      }
+
     }
     // Variables usadas en la plantilla {{x}} ⊆ variables declaradas
     for (const p of doc.spec.prompts) {
@@ -66,7 +99,10 @@ export const PromptSystemV1Schema = z
       }
     }
     // Composiciones: prompt existe, inputs ⊆ variables, requeridas cubiertas
+    const compositionIds = new Set<string>();
     for (const c of doc.spec.compositions) {
+      if (compositionIds.has(c.id)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['spec', 'compositions'], message: 'composición duplicada: ' + c.id });
+      compositionIds.add(c.id);
       for (const step of c.steps) {
         if (Object.keys(step.inputs).length > 32) {
           ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['spec', 'compositions'], message: `${c.id}: demasiados inputs en un paso (máx 32)` });
@@ -88,6 +124,14 @@ export const PromptSystemV1Schema = z
           }
         }
       }
+    }
+
+    const fixtureNames = new Set<string>();
+    for (const f of doc.spec.fixtures ?? []) {
+      if (fixtureNames.has(f.name)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['spec', 'fixtures'], message: 'fixture duplicada: ' + f.name });
+      fixtureNames.add(f.name);
+      const exists = (f.targetKind === 'prompt' ? ids : compositionIds).has(f.targetId);
+      if (!exists && f.expectError !== 'unknown_target') ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['spec', 'fixtures'], message: 'objetivo inexistente: ' + f.targetId });
     }
 
     function declaredHas(p: z.infer<typeof PromptTemplateSchema>, name: string): boolean {
@@ -317,6 +361,38 @@ export const EvaluationDatasetV1Schema = z
 
 /* ── Harness ─────────────────────────────────────────────────────────────── */
 
+/* Portable deterministic checks over explicitly provided captured outputs.
+ * Separate from native agent runs, dataset scores and runtime authorization. */
+const OfflineCheckLabel = z.string().min(1).max(80).optional();
+const JsonPointer = z.string().max(256).regex(/^(?:\/(?:[^~/]|~[01])*)*$/, 'JSON Pointer RFC 6901 inválido');
+const JsonScalar = z.union([z.string().max(8000), z.number().finite(), z.boolean(), z.null()]);
+export const HarnessOfflineCheckSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('text-equals'), value: z.string().max(8000), label: OfflineCheckLabel }),
+  z.object({ kind: z.literal('text-contains'), value: z.string().min(1).max(2000), label: OfflineCheckLabel }),
+  z.object({ kind: z.literal('text-excludes'), value: z.string().min(1).max(2000), label: OfflineCheckLabel }),
+  z.object({ kind: z.literal('max-chars'), value: z.number().int().min(0).max(64000), label: OfflineCheckLabel }),
+  z.object({ kind: z.literal('min-chars'), value: z.number().int().min(0).max(64000), label: OfflineCheckLabel }),
+  z.object({ kind: z.literal('json-valid'), label: OfflineCheckLabel }),
+  z.object({ kind: z.literal('json-exists'), pointer: JsonPointer, label: OfflineCheckLabel }),
+  z.object({ kind: z.literal('json-absent'), pointer: JsonPointer, label: OfflineCheckLabel }),
+  z.object({ kind: z.literal('json-type'), pointer: JsonPointer, value: z.enum(['object', 'array', 'string', 'number', 'boolean', 'null']), label: OfflineCheckLabel }),
+  z.object({ kind: z.literal('json-equals'), pointer: JsonPointer, value: JsonScalar, label: OfflineCheckLabel }),
+]);
+export const HarnessOfflineChecksSchema = z.object({
+  version: z.literal('uiep-output-checks-v1').default('uiep-output-checks-v1'),
+  cases: z.array(z.object({
+    id: EntityIdSchema,
+    label: z.string().min(1).max(120).optional(),
+    checks: z.array(HarnessOfflineCheckSchema).min(1).max(32),
+  })).min(1).max(100),
+}).superRefine((doc, ctx) => {
+  const ids = new Set<string>();
+  for (const c of doc.cases) {
+    if (ids.has(c.id)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['cases'], message: 'caso offline duplicado: ' + c.id });
+    ids.add(c.id);
+  }
+});
+
 export const HarnessV1Schema = z.object({
   apiVersion: EngineeringApiVersionSchema,
   kind: z.literal('Harness'),
@@ -333,6 +409,7 @@ export const HarnessV1Schema = z.object({
       .default({}),
     fixtures: z.array(z.object({ name: z.string().min(1).max(80), input: z.string().max(2000), expected: z.string().max(2000).optional() })).max(100).default([]),
     testCases: z.array(z.object({ id: EntityIdSchema, datasetRef: EntityIdSchema.optional() })).max(64).default([]),
+    offlineChecks: HarnessOfflineChecksSchema.optional(),
   }),
 });
 
@@ -550,10 +627,10 @@ export const SourceProjectV1Schema = z.object({
   kind: z.literal('SourceProject'),
   metadata: MetadataSchema,
   spec: z.object({
-    /** Proyecto DERIVADO de un contrato ApiPlatform registrado. */
-    from: z.object({ kind: z.literal('ApiPlatform'), id: EntityIdSchema, version: SemVerSchema }),
+    /** Proyecto DERIVADO de un artefacto registrado. */
+    from: z.object({ kind: z.enum(['ApiPlatform', 'Application']), id: EntityIdSchema, version: SemVerSchema }),
     /** Matriz de tecnologías HONESTA: solo el runtime implementado y probado. */
-    runtime: z.literal('node-express'),
+    runtime: z.enum(['node-express', 'node-http', 'browser-extension-mv3']),
     /** Mapa ruta → contenido (determinista; sin secretos). */
     files: z.record(z.string().max(200), z.string().max(60_000)),
     build: z.object({
@@ -563,6 +640,10 @@ export const SourceProjectV1Schema = z.object({
     /** Hash del conjunto de ficheros (reproducibilidad verificable). */
     contentHash: z.string().min(16).max(64),
   }),
+}).superRefine((doc, ctx) => {
+  if ((doc.spec.runtime === 'browser-extension-mv3') !== (doc.spec.from.kind === 'Application')) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['spec', 'from'], message: 'Runtime y artefacto fuente incompatibles' });
+  }
 });
 
 export type SourceProjectV1 = z.infer<typeof SourceProjectV1Schema>;

@@ -163,6 +163,7 @@ export const runStatusLabel = (status: RunStatus): string =>
     requires_approval: 'REQUIERE APROBACIÓN',
     failed: 'FAILED',
     timeout: 'TIMEOUT',
+    cancelled: 'CANCELADO',
     max_iterations_reached: 'LÍMITE ITERACIONES',
   })[status]
 

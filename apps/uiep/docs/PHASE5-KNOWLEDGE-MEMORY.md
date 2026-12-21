@@ -10,7 +10,7 @@ infraestructura pesada, sin servicios de pago.
 > ejecutar un agente que utilice información recuperada de esa fuente, con referencias
 > verificables.
 
-**Evidencia real** (https://uiep.manuelalvarez.dev, contenedor de producción):
+**Evidencia real** (https://uiepdemo.example, contenedor de producción):
 
 ```
 K2 create_source  → 201 kn-mvwe3u01-d5hu5o (pending)

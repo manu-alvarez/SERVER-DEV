@@ -17,9 +17,9 @@ mutaciones. Límite `genLimiter`: 30 generaciones/minuto.
 
 ```bash
 # 1) Sesión de consola (usa la contraseña del despliegue):
-curl -c cookie.txt -X POST https://uiep.manuelalvarez.dev/_uiep/api/console/auth/login \
+curl -c cookie.txt -X POST http://127.0.0.1:4179/_uiep/api/console/auth/login \
   -H 'content-type: application/json' -d '{"password":"…"}'
-B=https://uiep.manuelalvarez.dev/_uiep/api/console
+B=http://127.0.0.1:4179/_uiep/api/console
 
 # 2) El agente/workflow/prompt que referencian los ejemplos:
 curl -b cookie.txt -X POST $B/engineering/generate -H 'content-type: application/json' -H 'x-uiep-console: 1' \

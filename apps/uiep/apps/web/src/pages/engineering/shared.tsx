@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { Box, Chip, Paper, Stack, Tooltip, Typography } from '@mui/material'
-import { CAPACITY_LABELS, lifecycleColor, executionStatusColor } from '../../lib/engineering'
+import { CAPACITY_LABELS, portableExportLabel, lifecycleColor, executionStatusColor } from '../../lib/engineering'
 import type { CatalogEntry, CapabilityMatrix } from '../../lib/api'
 
 /** Cabecera de sección con título y acción opcional. */
@@ -45,6 +45,7 @@ export function CapacityChips({ entry, compact }: { entry: CatalogEntry; compact
           />
         </Tooltip>
       ))}
+      {entry.portableExport && <Chip size="small" label={portableExportLabel(entry.portableExport)} color="info" variant="outlined" />}
     </Stack>
   )
 }

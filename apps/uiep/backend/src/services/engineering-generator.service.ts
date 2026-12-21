@@ -9,6 +9,9 @@ import {
   validateSpec,
   validateWorkflowStructure,
   validateEngineeringArtifact,
+  PromptRenderPolicySchema,
+  PromptFixtureSchema,
+  HarnessOfflineChecksSchema,
 } from '@uiep/agent-spec';
 import { getLatestSpec, listSpecVersions, saveSpec } from './spec-registry.service';
 import { getToolSpec } from './tool-registry.service';
@@ -16,6 +19,8 @@ import { resolveModelRef } from './model-gateway.service';
 import { listSources, getSource, getBindings, setBindingsForAgent } from './knowledge-store.service';
 import { createSource, ingestSource } from './ingestion.service';
 import { audit } from './observability.service';
+import { validateExtensionSource, buildBrowserExtensionFiles } from './browser-extension-builder.service';
+import { validateSourceContract, buildSourceProjectFiles } from './source-project-builder.service';
 import {
   getCatalogEntry,
   saveArtifact,
@@ -666,6 +671,8 @@ const PromptSysInputSchema = z.object({
     )
     .max(4)
     .default([]),
+  renderPolicy: PromptRenderPolicySchema.optional(),
+  fixtures: z.array(PromptFixtureSchema).max(50).optional(),
   version: SemVerSchema.default('1.0.0'),
   onConflict: OnConflictSchema,
 });
@@ -776,6 +783,7 @@ const HarnessInputSchema = z.object({
     .default({}),
   fixtures: z.array(z.object({ name: z.string().min(1).max(80), input: z.string().min(1).max(2000), expected: z.string().max(2000).optional() })).max(50).default([]),
   testCases: z.array(z.object({ dataset: EntityIdSchema.optional(), description: z.string().max(200).optional() })).max(32).default([]),
+  offlineChecks: HarnessOfflineChecksSchema.optional(),
   version: SemVerSchema.default('1.0.0'),
   onConflict: OnConflictSchema,
 });
@@ -935,14 +943,16 @@ const SaasInputSchema = z.object({
 });
 
 /** M17 — Source Project: código fuente DETERMINISTA desde un ApiPlatform. */
-const SourceProjectInputSchema = z.object({
+const sourceProjectFields = {
   id: EntityIdSchema.optional(),
   name: z.string().min(1).max(110).optional(),
-  apiId: EntityIdSchema,
-  apiVersion: SemVerSchema.optional(),
   version: SemVerSchema.default('1.0.0'),
   onConflict: OnConflictSchema,
-});
+};
+const SourceProjectInputSchema = z.union([
+  z.object({ ...sourceProjectFields, target: z.literal('api-contract').optional(), apiId: EntityIdSchema, apiVersion: SemVerSchema.optional() }).strict(),
+  z.object({ ...sourceProjectFields, target: z.literal('browser-extension'), applicationId: EntityIdSchema, applicationVersion: SemVerSchema.optional() }).strict(),
+]);
 
 /* ── Implementación de los generadores ───────────────────────────────────── */
 
@@ -1081,7 +1091,11 @@ function buildPromptSystemDoc(input: z.infer<typeof PromptSysInputSchema>): { ok
   const doc = withMeta(API_VERSION, 'PromptSystem', id, input.name, input.version, 'Sistema de prompts versionado generado por UIEP (Misión 12).', {
     prompts,
     compositions: compositions.map((c) => ({ id: c.id, steps: c.steps })),
+    ...(input.renderPolicy ? { renderPolicy: input.renderPolicy } : {}),
+    ...(input.fixtures ? { fixtures: input.fixtures } : {}),
   });
+  const validated = validateEngineeringArtifact(doc);
+  if (!validated.ok) return { ok: false, status: 400, errors: validated.errors };
   return { ok: true, doc };
 }
 
@@ -1150,6 +1164,9 @@ function buildEvaluationDoc(input: z.infer<typeof EvaluationInputSchema>): { ok:
 }
 
 async function buildMcpManifestDoc(input: z.infer<typeof McpServerInputSchema>): Promise<{ ok: true; doc: Record<string, unknown> } | GeneratorError> {
+  if (new Set(input.prompts.map((prompt) => prompt.name)).size !== input.prompts.length) {
+    return { ok: false, status: 400, errors: { prompts: ['nombres de prompts duplicados'] } };
+  }
   const tools: Array<{ name: string; sourceToolId: string; description?: string; exposed: boolean }> = [];
   const seen = new Set<string>();
   for (const toolId of input.tools) {
@@ -1385,10 +1402,10 @@ const GENERATORS: Record<string, GeneratorModule> = {
   },
   'prompt-system': {
     type: 'prompt-system',
-    label: 'Sistema de prompts versionados',
+    label: 'Sistema de prompts versionados + render/test portable',
     docKind: 'PromptSystem',
     outStore: 'engineering',
-    inputShape: '{ name, prompts: [{ name, description?, template, variables? }], compositions?: ... }',
+    inputShape: '{ name, prompts, compositions?, renderPolicy?, fixtures? } — render y pruebas literales offline en ZIP',
     async validate(input) {
       const parsed = parseErr(PromptSysInputSchema, input);
       if (!parsed.ok) {
@@ -1417,7 +1434,7 @@ const GENERATORS: Record<string, GeneratorModule> = {
         ok: true,
         outcome: { store: 'engineering', artifactKind: 'PromptSystem', id: up.id, version: up.version },
         reused: up.reused,
-        warnings: [],
+        warnings: ['ZIP con render tipado, composición de texto y pruebas literales offline; no invoca ni evalúa modelos, y la política no es un filtro semántico de seguridad'],
         docHash: fingerprintOf(up.finalDoc),
       };
     },
@@ -1571,7 +1588,7 @@ const GENERATORS: Record<string, GeneratorModule> = {
   },
   'rag-system': {
     type: 'rag-system',
-    label: 'Configuración del pipeline RAG verificada (bindings + umbral declarado)',
+    label: 'RAG verificado (bindings + recuperación offline exportable)',
     docKind: 'RagSystem',
     outStore: 'engineering',
     inputShape: '{ name, agents: [ids], bindings?: [{ agent, sourceIds }], minScore?, topK?, citationsFormat?, thresholds? }',
@@ -1595,7 +1612,7 @@ const GENERATORS: Record<string, GeneratorModule> = {
       if (refErr) {
         return refErr;
       }
-      const warnings: string[] = [];
+      const warnings: string[] = ['el ZIP incluye recuperación léxica local con citas sobre documentos explícitos; el runtime semántico nativo y sus umbrales permanecen separados'];
       if (parsed.data.minScore !== undefined && parsed.data.minScore < 0.7) {
         warnings.push(`minScore declarado ${parsed.data.minScore} < 0.70: el GATE runtime manda (env KNOWLEDGE_RETRIEVAL_MIN_SCORE, intocable) — el valor declarado queda como documentación`);
       }
@@ -1631,7 +1648,7 @@ const GENERATORS: Record<string, GeneratorModule> = {
   },
   'mcp-server': {
     type: 'mcp-server',
-    label: 'Manifiesto MCP (no desplegado — exportación)',
+    label: 'Servidor MCP stdio exportable (puente a UIEP)',
     docKind: 'McpServerManifest',
     outStore: 'engineering',
     inputShape: '{ serverId, name, tools: [toolIds], prompts?, resources? }',
@@ -1668,7 +1685,7 @@ const GENERATORS: Record<string, GeneratorModule> = {
         ok: true,
         outcome: { store: 'engineering', artifactKind: 'McpServerManifest', id: up.id, version: up.version },
         reused: up.reused,
-        warnings: ['el manifiesto NO se despliega ni expone — exportar y usar externamente (M14 pondrá sandbox)'],
+        warnings: ['el ZIP incluye adaptador MCP stdio ejecutable fuera de UIEP; requiere endpoint/token y tools expuestas por UIEP; no instala ni despliega automáticamente'],
         docHash: fingerprintOf(up.finalDoc),
       };
     },
@@ -1746,17 +1763,17 @@ const GENERATORS: Record<string, GeneratorModule> = {
         ok: true,
         outcome: { store: 'engineering', artifactKind: 'EvaluationDataset', id: up.id, version: up.version },
         reused: up.reused,
-        warnings: ['la EJECUCIÓN de la evaluación sigue en el runner eval:rag (cableado completo → M14); el dataset es consumible por el formato corpus v1'],
+        warnings: ['el dataset se ejecuta en sandbox con agente objetivo; requiere sandbox configurado y no existe fallback al host'],
         docHash: fingerprintOf(up.finalDoc),
       };
     },
   },
   harness: {
     type: 'harness',
-    label: 'Entorno de pruebas (fixtures + límites; ejecución → M14)',
+    label: 'Harness nativo + comprobación offline de outputs capturados',
     docKind: 'Harness',
     outStore: 'engineering',
-    inputShape: '{ name, targets: [ids], allowedTools?, limits?, fixtures?, testCases?: [{ dataset?, description? }] }',
+    inputShape: '{ name, targets, allowedTools?, limits?, fixtures?, testCases?, offlineChecks? } — ZIP externo evalúa resultados explícitos sin invocar agentes',
     async validate(input) {
       const parsed = parseErr(HarnessInputSchema, input);
       if (!parsed.ok) {
@@ -1781,11 +1798,12 @@ const GENERATORS: Record<string, GeneratorModule> = {
       if (!EntityIdSchema.safeParse(id).success) {
         return { ok: false, status: 400, errors: { id: [`id derivado no válido: '${id}'`] } };
       }
-      const doc = withMeta(API_VERSION, 'Harness', id, parsed.data.name, parsed.data.version, 'Entorno de pruebas registrado (ejecución en M14 con sandbox).', {
+      const doc = withMeta(API_VERSION, 'Harness', id, parsed.data.name, parsed.data.version, 'Entorno de pruebas registrado (ejecución en sandbox con agente objetivo).', {
         targetRefs: parsed.data.targets,
         allowedTools: parsed.data.allowedTools,
         limits: parsed.data.limits,
         fixtures: parsed.data.fixtures,
+        ...(parsed.data.offlineChecks ? { offlineChecks: parsed.data.offlineChecks } : {}),
         testCases: parsed.data.testCases.map((tc, i) => ({
           id: `caja-${i + 1}`,
           ...(tc.dataset ? { datasetRef: tc.dataset } : {}),
@@ -1799,7 +1817,7 @@ const GENERATORS: Record<string, GeneratorModule> = {
         ok: true,
         outcome: { store: 'engineering', artifactKind: 'Harness', id: up.id, version: up.version },
         reused: up.reused,
-        warnings: ['la ejecución del harness requiere el sandbox de M14 — hoy SOLO se registra y exporta'],
+        warnings: ['el harness nativo requiere sandbox y agente objetivo; el ZIP offline evalúa outputs capturados de forma literal/estructural mediante offlineChecks, no invoca ni evalúa IA'],
         docHash: fingerprintOf(up.finalDoc),
       };
     },
@@ -1960,7 +1978,7 @@ const GENERATORS: Record<string, GeneratorModule> = {
           ...(e.agentBinding ? { 'x-agent-binding': e.agentBinding } : {}),
         };
       }
-      const doc = withMeta(API_VERSION, 'ApiPlatform', id, parsed.data.name, parsed.data.version, 'Plataforma API generada: contratos validados + documentación determinista (los endpoints SE sirven en M14; los agentes vinculados ya corren hoy).', {
+      const doc = withMeta(API_VERSION, 'ApiPlatform', id, parsed.data.name, parsed.data.version, 'Plataforma API generada: contratos validados + documentación determinista; endpoints invocables en sandbox.', {
         title: parsed.data.name,
         ...(parsed.data.description === undefined ? {} : { description: parsed.data.description }),
         auth: { type: parsed.data.auth, ...(parsed.data.auth === 'console-session' ? { csrfHeader: 'x-uiep-console' } : {}) },
@@ -1979,7 +1997,7 @@ const GENERATORS: Record<string, GeneratorModule> = {
         ok: true,
         outcome: { store: 'engineering', artifactKind: 'ApiPlatform', id: up.id, version: up.version },
         reused: up.reused,
-        warnings: ['el SERVIDOR de estos endpoints requiere el sandbox M14 — hoy el contrato se valida, documenta y vincula a agentes ejecutables'],
+        warnings: ['los endpoints declarativos se invocan en sandbox; no se publica un servidor independiente en Internet'],
         docHash: fingerprintOf(up.finalDoc),
       };
     },
@@ -2036,7 +2054,7 @@ const GENERATORS: Record<string, GeneratorModule> = {
         ok: true,
         outcome: { store: 'engineering', artifactKind: 'Application', id: up.id, version: up.version },
         reused: up.reused,
-        warnings: ['la estructura se valida y documenta; la EJECUCIÓN del paquete completo requiere el sandbox M14 (los componentes individuales sí corren en sus runtimes)'],
+        warnings: ['la estructura se valida y documenta; el paquete Application no tiene runtime propio (los componentes individuales sí pueden ejecutarse)'],
         docHash: fingerprintOf(up.finalDoc),
       };
     },
@@ -2137,7 +2155,7 @@ const GENERATORS: Record<string, GeneratorModule> = {
       if (!up.ok) {
         return up;
       }
-      warnings.push('todos los agentes/workflows listados SON ejecutables hoy (workflow-engine/agent-runtime); la app como paquete único se sirve en M14');
+      warnings.push('la app declarativa se ejecuta en sandbox; sus agentes/workflows también pueden ejecutarse en sus runtimes');
       return {
         ok: true,
         outcome: { store: 'engineering', artifactKind: 'AgenticApp', id: up.id, version: up.version },
@@ -2201,98 +2219,69 @@ const GENERATORS: Record<string, GeneratorModule> = {
         ok: true,
         outcome: { store: 'engineering', artifactKind: 'Saas', id: up.id, version: up.version },
         reused: up.reused,
-        warnings: ['tenancy multiusuario PREPARADA (roles + isolation declarados); el aislamiento REAL por tenant requiere ejecución aislada (M14) y persistencia por-tenant (fases posteriores)'],
+        warnings: ['IAM de plataforma tiene aislamiento lógico; el artefacto SaaS prepara roles y tenancy pero no dispone de runtime ni provisioning multi-tenant propio'],
         docHash: fingerprintOf(up.finalDoc),
       };
     },
   },
   'source-project': {
     type: 'source-project',
-    label: 'Código fuente determinista (proyecto Node/Express desde un ApiPlatform)',
+    label: 'Proyecto fuente ejecutable (API Contract Lab o extensión MV3 local)',
     docKind: 'SourceProject',
     outStore: 'engineering',
-    inputShape: '{ apiId, apiVersion?, version?, onConflict? } — genera package.json + server.js + README con dependencias PINNEADAS',
+    inputShape: '{ apiId, apiVersion?, version?, onConflict? } o { target: "browser-extension", applicationId, applicationVersion?, version?, onConflict? } — API Contract Lab o tablero MV3 local',
     async validate(input) {
       const parsed = parseErr(SourceProjectInputSchema, input);
       if (!parsed.ok) {
         return parsed;
       }
+      if (parsed.data.target === 'browser-extension') {
+        const appDoc = parsed.data.applicationVersion ? await getArtifactVersion('Application', parsed.data.applicationId, parsed.data.applicationVersion) : await getLatestArtifact('Application', parsed.data.applicationId);
+        if (!appDoc) return { ok: false, status: 400, errors: { applicationId: ['Application inexistente'] } };
+        const checked = validateExtensionSource(appDoc, parsed.data.version);
+        if (!checked.ok) return { ok: false, status: 400, errors: checked.errors };
+        return { ok: true, checks: [{ name: 'schema', passed: true }, { name: 'application-exists', passed: true }, { name: 'mv3-local-extension', passed: true }] };
+      }
       const apiDoc = parsed.data.apiVersion ? await getArtifactVersion('ApiPlatform', parsed.data.apiId, parsed.data.apiVersion) : await getLatestArtifact('ApiPlatform', parsed.data.apiId);
       if (!apiDoc) {
         return { ok: false, status: 400, errors: { apiId: [`contrato ApiPlatform inexistente: '${parsed.data.apiId}'`] } };
       }
-      return { ok: true, checks: [{ name: 'schema', passed: true }, { name: 'api-exists', passed: true }] };
+      const checked = validateSourceContract(apiDoc);
+      if (!checked.ok) return { ok: false, status: 400, errors: checked.errors };
+      return { ok: true, checks: [{ name: 'schema', passed: true }, { name: 'api-exists', passed: true }, { name: 'portable-contract', passed: true }] };
     },
     async generate(input) {
       const parsed = parseErr(SourceProjectInputSchema, input);
       if (!parsed.ok) {
         return parsed;
       }
+      if (parsed.data.target === 'browser-extension') {
+        const appDoc = parsed.data.applicationVersion ? await getArtifactVersion('Application', parsed.data.applicationId, parsed.data.applicationVersion) : await getLatestArtifact('Application', parsed.data.applicationId);
+        if (!appDoc) return { ok: false, status: 400, errors: { applicationId: ['Application inexistente'] } };
+        const checked = validateExtensionSource(appDoc, parsed.data.version);
+        if (!checked.ok) return { ok: false, status: 400, errors: checked.errors };
+        const appMeta = checked.application.metadata;
+        const id = parsed.data.id ?? `ext-${slugify(String(appMeta.id)).slice(0, 60)}`;
+        const files = buildBrowserExtensionFiles(checked.application, parsed.data.version);
+        const contentHash = sha256Hex(stableStringify(files)).slice(0, 32);
+        const doc = withMeta(API_VERSION, 'SourceProject', id, parsed.data.name ?? `UIEP extension ${appMeta.id}`.slice(0, 110), parsed.data.version, 'Tablero MV3 local generado desde una identidad Application, sin traducir módulos arbitrarios.', {
+          from: { kind: 'Application', id: String(appMeta.id), version: String(appMeta.version) },
+          runtime: 'browser-extension-mv3', files,
+          build: { steps: ['npm run build', 'npm test', 'Cargar chromium/ o firefox/manifest.json temporalmente'], note: 'ejecución externa; sin acceso a páginas, red, agentes ni transformación de módulos; Firefox contrato estático salvo prueba específica' },
+          contentHash,
+        });
+        const up = await upsertEngineeringArtifact(doc, parsed.data.onConflict);
+        if (!up.ok) return up;
+        return { ok: true, outcome: { store: 'engineering', artifactKind: 'SourceProject', id: up.id, version: up.version }, reused: up.reused, warnings: ['tablero MV3 local de alcance fijo; no traduce los módulos, ni ejecuta agentes, ni publica extensiones'], docHash: contentHash };
+      }
       const apiDoc = parsed.data.apiVersion ? await getArtifactVersion('ApiPlatform', parsed.data.apiId, parsed.data.apiVersion) : await getLatestArtifact('ApiPlatform', parsed.data.apiId);
       if (!apiDoc) {
         return { ok: false, status: 400, errors: { apiId: [`contrato ApiPlatform inexistente: '${parsed.data.apiId}'`] } };
       }
-      const apiMeta = (apiDoc as { metadata?: { id?: string; version?: string; name?: string } }).metadata ?? {};
-      const endpoints = ((apiDoc as { spec?: { endpoints?: Array<Record<string, unknown>> } }).spec?.endpoints ?? []) as Array<{ id: string; method: string; path: string; summary?: string; request?: Array<{ name: string; type: string; required?: boolean }>; response?: Array<{ name: string; type: string }> }>;
-
-      // server.js — generado DETERMINISTAMENTE desde el contrato (sin eval,
-      // sin código de terceros: solo express + validación inline de campos).
-      const routeFns = endpoints
-        .map((e) => {
-          const reqChecks = (e.request ?? [])
-            .map((f) => {
-              const reqCheck = f.required !== false ? `\n  if (req.body['${f.name}'] === undefined) return res.status(422).json({ error: 'campo requerido: ${f.name}' });` : '';
-              const typeCheck = f.type === 'string' ? `\n  if (req.body['${f.name}'] !== undefined && typeof req.body['${f.name}'] !== 'string') return res.status(422).json({ error: '${f.name} debe ser string' });` : f.type === 'number' ? `\n  if (req.body['${f.name}'] !== undefined && typeof req.body['${f.name}'] !== 'number') return res.status(422).json({ error: '${f.name} debe ser number' });` : '';
-              return reqCheck + typeCheck;
-            })
-            .join('');
-          return `app.${e.method.toLowerCase()}('${e.path}', (req, res) => {${reqChecks}\n  res.json({ endpoint: '${e.id}', summary: '${(e.summary ?? '').replace(/'/g, "\\'")}', servedBy: 'generated-source-project', validated: req.body ?? {} });\n});`;
-        })
-        .join('\n\n');
-      const serverJs = `/**
- * Generado por UIEP (source-project generator, Misión FINAL) — NO editar a mano.
- * Origen: ApiPlatform ${apiMeta.id}@${apiMeta.version}
- * El CÓDIGO GENERADO NO SE EJECUTA en la plataforma UIEP: este proyecto se
- * exporta para su uso EXTERNO (build/execution fuera del host, bajo tu control).
- */
-const express = require('express');
-const app = express();
-app.use(express.json());
-
-app.get('/health', (req, res) => res.json({ ok: true, origin: '${apiMeta.id}@${apiMeta.version}' }));
-
-${routeFns}
-
-const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log('[generated] escuchando en ' + PORT));
-`;
-      const packageJson = JSON.stringify(
-        {
-          name: `uiep-generated-${apiMeta.id}`,
-          version: parsed.data.version,
-          private: true,
-          description: `Proyecto generado por UIEP desde el contrato ${apiMeta.id}@${apiMeta.version}`,
-          scripts: { start: 'node server.js' },
-          dependencies: { express: '4.19.2' }, // PINNED — builds reproducibles
-        },
-        null,
-        2,
-      );
-      const readme = [
-        `# ${parsed.data.name ?? `uiep-generated-${apiMeta.id}`}`,
-        '',
-        `Proyecto Node/Express GENERADO por UIEP desde el contrato ApiPlatform **${apiMeta.id}@${apiMeta.version}** (${endpoints.length} endpoints).`,
-        '',
-        '## Build (reproducible — dependencias pinneadas)',
-        '1. `npm install` (fuera del host UIEP — la plataforma NO instala dependencias).',
-        '2. `npm start` (escucha en PORT, default 3000).',
-        '',
-        '## Seguridad',
-        '- Código generado DETERMINISTA (mismo contrato → mismo hash de contenido).',
-        '- NO desplegar sin auditar: UIEP no ejecuta código generado (sandbox solo interpreta documentos).',
-      ].join('\n');
-
-      const files: Record<string, string> = { 'server.js': serverJs, 'package.json': packageJson, 'README.md': readme };
+      const checked = validateSourceContract(apiDoc);
+      if (!checked.ok) return { ok: false, status: 400, errors: checked.errors };
+      const apiMeta = checked.contract.metadata;
+      const files = buildSourceProjectFiles(checked.contract, parsed.data.version);
       const contentHash = sha256Hex(stableStringify(files)).slice(0, 32);
       const id = parsed.data.id ?? `src-${slugify(String(apiMeta.id))}`;
       if (!EntityIdSchema.safeParse(id).success) {
@@ -2300,9 +2289,9 @@ app.listen(PORT, () => console.log('[generated] escuchando en ' + PORT));
       }
       const doc = withMeta(API_VERSION, 'SourceProject', id, parsed.data.name ?? `uiep-generated-${apiMeta.id}`, parsed.data.version, 'Código fuente determinista generado desde un contrato ApiPlatform (para uso EXTERNO — UIEP no ejecuta código generado).', {
         from: { kind: 'ApiPlatform', id: String(apiMeta.id), version: String(apiMeta.version) },
-        runtime: 'node-express',
+        runtime: 'node-http',
         files,
-        build: { steps: ['npm install', 'npm start'], note: 'ejecución SIEMPRE fuera del host UIEP; dependencias pinneadas (express 4.19.2)' },
+        build: { steps: ['npm run build', 'npm test', 'npm start'], note: 'ejecución SIEMPRE fuera del host UIEP; Node.js sin dependencias externas; laboratorio de contrato, no implementación de negocio' },
         contentHash,
       });
       const up = await upsertEngineeringArtifact(doc, parsed.data.onConflict);
@@ -2313,7 +2302,7 @@ app.listen(PORT, () => console.log('[generated] escuchando en ' + PORT));
         ok: true,
         outcome: { store: 'engineering', artifactKind: 'SourceProject', id: up.id, version: up.version },
         reused: up.reused,
-        warnings: ['el código generado se EXPORTA y se ejecuta FUERA del host UIEP (la plataforma no ejecuta código generado — decisión de seguridad permanente)'],
+        warnings: ['el proyecto exportado incluye servidor Node local, UI y pruebas; no ejecuta agentes ni implementa negocio y no se ejecuta dentro del host UIEP'],
         docHash: contentHash,
       };
     },
@@ -2355,6 +2344,7 @@ export function listGenerators(): Array<{
   outStore: string;
   inputShape: string;
   capabilities: { schema: true; generator: boolean; execution: boolean; validation: boolean } | null;
+  portableExport?: 'agent-skill' | 'mcp-stdio' | 'lexical-cli' | 'contract-lab' | 'prompt-renderer' | 'output-harness';
 }> {
   return Object.values(GENERATORS).map((g) => ({
     type: g.type,
@@ -2363,6 +2353,7 @@ export function listGenerators(): Array<{
     outStore: g.outStore,
     inputShape: g.inputShape,
     capabilities: getCatalogEntry(g.type)?.capabilities ?? null,
+    portableExport: getCatalogEntry(g.type)?.portableExport,
   }));
 }
 

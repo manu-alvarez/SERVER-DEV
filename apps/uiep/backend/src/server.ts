@@ -7,7 +7,7 @@ import { reconcileZombieExecutions } from './services/execution-registry.service
 
 // Punto de entrada del contenedor de producción (CMD ["node", "dist/server.js"]).
 const PORT = Number(process.env.PORT) || 4000;
-const app = createApp();
+const app = createApp({ protectLegacy: true });
 
 // Fases 2-6: siembras idempotentes y sweeps de arranque. No bloquean el
 // arranque si fallan (solo registro).

@@ -12,8 +12,20 @@ export const CAPACITY_LABELS: Array<{ key: keyof CapabilityMatrix; label: string
   { key: 'schema', label: 'Schema', hint: 'el tipo tiene contrato validado (zod)' },
   { key: 'generator', label: 'Generable', hint: 'el Generator Engine lo genera de verdad (documento validado con referencias reales)' },
   { key: 'validation', label: 'Validable', hint: 'dry-run sin escrituras antes de generar' },
-  { key: 'execution', label: 'Ejecutable', hint: 'hay runtime que lo ejecuta hoy (agentes/workflows: runtimes M2–M8; el resto → sandbox M14)' },
+  { key: 'execution', label: 'Ejecutable en UIEP', hint: 'hay runtime dentro de UIEP; las exportaciones externas se indican aparte' },
 ]
+
+export function portableExportLabel(kind: CatalogEntry['portableExport']): string | undefined {
+  switch (kind) {
+    case 'agent-skill': return 'ZIP Agent Skills · requiere cliente compatible'
+    case 'mcp-stdio': return 'ZIP MCP stdio · requiere UIEP autorizado'
+    case 'lexical-cli': return 'ZIP RAG léxico local · sin LLM'
+    case 'contract-lab': return 'ZIP API Contract Lab / extensión MV3 local'
+    case 'prompt-renderer': return 'ZIP Prompts · render y tests literales sin LLM'
+    case 'output-harness': return 'ZIP Harness · comprueba outputs capturados sin LLM'
+    default: return undefined
+  }
+}
 
 /** Veredicto textual HONESTO de lo que el tipo puede hacer. */
 export function capacitySummary(entry: CatalogEntry): string {
@@ -26,8 +38,10 @@ export function capacitySummary(entry: CatalogEntry): string {
   if (c.execution) {
     parts.push('se ejecuta con su runtime hoy')
   } else {
-    parts.push('la ejecución requiere el sandbox/módulos futuros')
+    parts.push('sin runtime propio dentro de UIEP')
   }
+  const portable = portableExportLabel(entry.portableExport)
+  if (portable) parts.push(portable)
   return parts.join(' · ')
 }
 
@@ -178,13 +192,17 @@ export function graphToView(graph: ProjectGraph): { nodes: GraphViewNode[]; edge
 }
 
 /** Descarga un objeto JSON como fichero (bundles de export). */
-export function downloadJson(obj: unknown, filename: string): void {
-  const blob = new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' })
+export function downloadBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
-  a.href = URL.createObjectURL(blob)
+  a.href = url
   a.download = filename
-  a.click()
-  URL.revokeObjectURL(a.href)
+  document.body.appendChild(a)
+  try { a.click() } finally { a.remove(); setTimeout(() => URL.revokeObjectURL(url), 30000) }
+}
+
+export function downloadJson(obj: unknown, filename: string): void {
+  downloadBlob(new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' }), filename)
 }
 
 /** Trunca texto para tablas. */

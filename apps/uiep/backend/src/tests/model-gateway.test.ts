@@ -109,7 +109,7 @@ test('health: variable de endpoint ausente en el despliegue → error explícito
   if (!resolved.ok) return;
   const health = await checkProfileHealth(resolved.profile);
   assert.equal(health.ok, false);
-  assert.match(health.detail, /endpoint_env_missing:UIEP_MISSING_ENV/);
+  assert.match(health.detail, /endpoint_env_not_allowed/);
 });
 
 test('test-completion: texto real del adaptador con latencia y endpoint por referencia', async () => {

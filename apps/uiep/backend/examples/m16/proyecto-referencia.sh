@@ -12,7 +12,7 @@
 # ─────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
-BASE="${UIEP_BASE:-https://uiep.manuelalvarez.dev/_uiep/api}"
+BASE="${UIEP_BASE:-http://127.0.0.1:4179/_uiep/api}"
 
 if [[ "${1:-}" == "skip-login" ]]; then
   # Reutiliza una sesión ya iniciada (fichero de cookie Netscape apuntado por UIEP_COOKIE).

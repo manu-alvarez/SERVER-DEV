@@ -33,6 +33,7 @@ export interface WorkflowNodeStep {
   /** trazabilidad nodo agente → sesión/ejecución del runtime de agentes */
   agentSessionId?: string
   agentExecutionId?: string
+  retryBlocked?: string
   /** Fase 6: rama tomada por un nodo condition (para reanudación determinista). */
   branchTaken?: string
   /** salidas de las ramas en nodos parallel */
@@ -50,6 +51,7 @@ export interface WorkflowRunRecord {
   workflowRunId: string // wfr-…
   workflowId: string
   workflowVersion: string
+  workflowSpecHash?: string
   input: string
   status: WorkflowRunStatus
   steps: Record<string, WorkflowNodeStep> // nodeId → paso

@@ -23,7 +23,7 @@ program
   .option('-o, --output <dir>', 'Output directory', './output')
   .option('--json', 'Output as JSON')
   .action(async (goal: string, options: { type: string; framework: string; output: string; json: boolean }) => {
-    console.log(`\n  UIEP - Generating: ${goal}\n`);
+    if (!options.json) console.log(`\n  UIEP - Generating: ${goal}\n`);
 
     const result = runPipeline({
       goal,
@@ -44,16 +44,16 @@ program
 
     console.log(`  Entity Type: ${result.intent.entityType}`);
     console.log(`  Framework:   ${result.intent.framework}`);
-    console.log(`  Quality:     ${result.verification.overallScore}/100`);
+    console.log(`  Design score: ${result.verification.overallScore}/100 (not an artifact build result)`);
     console.log(`  Components:  ${result.architecture.architecture.components.length}`);
     console.log(`  Roles:       ${result.factory.roles.length}`);
     console.log(`  Artifacts:   ${result.generation.artifacts.length}`);
     console.log();
 
     if (result.verification.passed) {
-      console.log('  ✓ Verification passed');
+      console.log('  ✓ Design verification passed (generated sources still require build/runtime verification)');
     } else {
-      console.log('  ✗ Verification failed');
+      console.log('  ✗ Design verification failed');
       for (const check of result.verification.checks) {
         if (!check.passed) {
           console.log(`    - ${check.name}: ${check.message}`);
@@ -68,6 +68,13 @@ program
       fs.mkdirSync(outputDir, { recursive: true });
     }
 
+    // Refuse to overwrite an existing file or escape the chosen output.
+    const generatedPaths = adapterOutput.files.map(file => path.resolve(outputDir, file.path));
+    const prefix = outputDir.endsWith(path.sep) ? outputDir : `${outputDir}${path.sep}`;
+    if (new Set(generatedPaths).size !== generatedPaths.length || generatedPaths.some(file => !file.startsWith(prefix) || fs.existsSync(file))) {
+      throw new Error(`Generated destination collision or invalid path: ${outputDir}`);
+    }
+
     for (const file of adapterOutput.files) {
       const filePath = path.join(outputDir, file.path);
       const dir = path.dirname(filePath);
@@ -79,7 +86,14 @@ program
     }
 
     console.log(`\n  Output: ${outputDir}`);
-    console.log(`\n  ${adapterOutput.instructions}\n`);
+    console.log(`  Run commands from the printed output directory, not an inferred project path.`);
+    if (options.framework === 'openai-agents' || options.framework === 'langgraph' || options.framework === 'n8n') {
+      console.log(`  ${adapterOutput.instructions}\n`);
+    } else if (options.framework === 'crewai') {
+      console.log(`  ${adapterOutput.instructions}\n  Local preparation validated; SDK runtime execution not certified.\n`);
+    } else {
+      console.log(`  Scaffold only: this adapter has not passed artifact-level acceptance. Review README and dependencies before running.\n`);
+    }
   });
 
 program

@@ -1,4 +1,5 @@
 import { API_VERSION, type ModelProfileV1 } from '@uiep/agent-spec';
+import { compatibleChat, compatibleEndpointRef, compatibleSettings, COMPATIBLE_PROVIDERS, isCompatibleProvider } from './openai-compatible.service';
 import { getLatestSpec, saveSpec } from './spec-registry.service';
 
 /**
@@ -16,7 +17,7 @@ import { getLatestSpec, saveSpec } from './spec-registry.service';
  */
 
 /** Proveedores con adaptador implementado en esta fase. */
-export const SUPPORTED_PROFILE_PROVIDERS = ['ollama'] as const;
+export const SUPPORTED_PROFILE_PROVIDERS = ['ollama', ...COMPATIBLE_PROVIDERS] as const;
 
 /** Perfil inicial del gateway, verificado contra el Ollama real del VPS vía
  *  /api/tags (qwen3.5:4b, ctx 262144). El endpoint vive en OLLAMA_BASE_URL del
@@ -64,13 +65,21 @@ export async function seedDefaultModelProfile(): Promise<'seeded' | 'already_pre
  * agnósticas del proveedor (el adaptador concreto sigue en este módulo).
  * ──────────────────────────────────────────────────────────────────────────── */
 
+export interface RuntimeToolCall {
+  name: string;
+  arguments: unknown;
+  /** Identificador del proveedor o, si no lo emite, correlación local de la llamada. */
+  id?: string;
+}
+
 export interface RuntimeChatMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
   content: string;
   /** Solo role 'tool': herramienta que produjo el resultado. */
   toolName?: string;
   /** Solo 'assistant' (historial): llamadas de herramienta ya ejecutadas. */
-  toolCalls?: Array<{ name: string; arguments: unknown }>;
+  toolCalls?: RuntimeToolCall[];
+  toolCallId?: string;
 }
 
 export interface RuntimeChatTool {
@@ -84,7 +93,7 @@ export interface RuntimeChatTool {
 }
 
 export type ProviderChatResult =
-  | { ok: true; content: string; toolCalls: Array<{ name: string; arguments: unknown }>; tokens?: { prompt: number; completion: number } }
+  | { ok: true; content: string; toolCalls: RuntimeToolCall[]; tokens?: { prompt: number; completion: number } }
   | { ok: false; error: string };
 
 function normalizeToolArgs(args: unknown): unknown {
@@ -109,20 +118,26 @@ export async function providerChat(
     numPredict?: number;
     temperature?: number;
     timeoutMs?: number;
+    signal?: AbortSignal;
   },
 ): Promise<ProviderChatResult> {
+  if (opts.signal?.aborted) return { ok: false, error: 'provider_cancelled' };
+  if (isCompatibleProvider(profile.spec.provider)) return compatibleChat(profile, opts);
+  if (profile.spec.provider !== 'ollama') return { ok: false, error: 'unsupported_provider' };
+  const deadline = AbortSignal.timeout(opts.timeoutMs ?? 120000);
+  const signal = opts.signal ? AbortSignal.any([opts.signal, deadline]) : deadline;
   try {
     const body: Record<string, unknown> = {
       model: profile.spec.model,
       messages: opts.messages.map((m) => {
         if (m.role === 'tool') {
-          return { role: 'tool', content: m.content, name: m.toolName };
+          return { role: 'tool', content: m.content, tool_name: m.toolName };
         }
         if (m.role === 'assistant' && m.toolCalls) {
           return {
             role: 'assistant',
             content: m.content,
-            tool_calls: m.toolCalls.map((c) => ({ function: { name: c.name, arguments: c.arguments } })),
+            tool_calls: m.toolCalls.map((c, index) => ({ function: { index, name: c.name, arguments: c.arguments } })),
           };
         }
         return { role: m.role, content: m.content };
@@ -138,19 +153,23 @@ export async function providerChat(
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(opts.timeoutMs ?? 120000),
+      signal,
+      redirect: 'error',
     });
+    if (signal.aborted) { void res.body?.cancel().catch(() => undefined); return { ok: false, error: opts.signal?.aborted ? 'provider_cancelled' : 'provider_timeout' }; }
     if (!res.ok) {
       return { ok: false, error: `provider_status_${res.status}` };
     }
     const parsed = (await res.json()) as {
-      message?: { content?: string; tool_calls?: Array<{ function?: { name?: string; arguments?: unknown } }> };
+      message?: { content?: string; tool_calls?: Array<{ id?: string; function?: { name?: string; arguments?: unknown } }> };
       prompt_eval_count?: number;
       eval_count?: number;
     };
+    if (signal.aborted) return { ok: false, error: opts.signal?.aborted ? 'provider_cancelled' : 'provider_timeout' };
     const toolCalls = (parsed.message?.tool_calls ?? [])
       .map((c) => ({
         name: String(c.function?.name ?? ''),
+        ...(typeof c.id === 'string' && c.id.length > 0 ? { id: c.id } : {}),
         arguments: normalizeToolArgs(c.function?.arguments),
       }))
       .filter((c) => c.name.length > 0);
@@ -162,6 +181,7 @@ export async function providerChat(
         : undefined;
     return { ok: true, content: (parsed.message?.content ?? '').trim(), toolCalls, tokens };
   } catch (err) {
+    if (signal.aborted) return { ok: false, error: opts.signal?.aborted ? 'provider_cancelled' : 'provider_timeout' };
     const code = (err as { cause?: { code?: string } }).cause?.code;
     return { ok: false, error: code || (err as Error).message || 'provider_error' };
   }
@@ -169,9 +189,14 @@ export async function providerChat(
 
 /** Capacidades del modelo según el proveedor (p.ej. ['completion','tools']);
  *  null cuando el proveedor no las expone o no está accesible. */
-export async function modelCapabilities(profile: ModelProfileV1): Promise<string[] | null> {
+export async function modelCapabilities(profile: ModelProfileV1, externalSignal?: AbortSignal): Promise<string[] | null> {
+  if (externalSignal?.aborted) return null;
+  if (isCompatibleProvider(profile.spec.provider)) {
+    const cfg = compatibleSettings(profile);
+    return cfg.ok ? ['chat', ...(cfg.settings.tools ? ['tools'] : [])] : null;
+  }
   try {
-    const res = await fetch(`${getProviderBase(profile)}/api/tags`, { signal: AbortSignal.timeout(5000) });
+    const res = await fetch(`${getProviderBase(profile)}/api/tags`, { signal: externalSignal ? AbortSignal.any([externalSignal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000), redirect: 'error' });
     if (!res.ok) {
       return null;
     }
@@ -211,7 +236,8 @@ export async function resolveModelRef(profileRef: string): Promise<ResolveProfil
 /** URL base del proveedor para este despliegue, resuelta desde la variable de entorno referenciada. */
 export function getProviderBase(profile: ModelProfileV1): string {
   const envName = profile.spec.endpointEnv || 'OLLAMA_BASE_URL';
-  const value = process.env[envName];
+  if (profile.spec.provider !== 'ollama' || envName !== 'OLLAMA_BASE_URL') throw new Error('endpoint_env_not_allowed');
+  const value = process.env.OLLAMA_BASE_URL;
   if (!value) {
     throw new Error(`endpoint_env_missing:${envName}`);
   }
@@ -229,7 +255,7 @@ export function describeProfile(profile: ModelProfileV1): ProviderCallDescriptor
   return {
     provider: profile.spec.provider,
     model: profile.spec.model,
-    endpoint: `env:${profile.spec.endpointEnv || 'OLLAMA_BASE_URL'}`,
+    endpoint: `env:${isCompatibleProvider(profile.spec.provider) ? compatibleEndpointRef(profile.spec.provider) : 'OLLAMA_BASE_URL'}`,
   };
 }
 
@@ -242,8 +268,14 @@ export interface ProfileHealthResult extends ProviderCallDescriptor {
  *  verificación de que el modelo del perfil está instalado. */
 export async function checkProfileHealth(profile: ModelProfileV1): Promise<ProfileHealthResult> {
   const descriptor = { ...describeProfile(profile) };
+  if (isCompatibleProvider(profile.spec.provider)) {
+    const cfg = compatibleSettings(profile);
+    // Configuration health is not proof of actual model availability. A paid
+    // completion is never used as a background health probe.
+    return { ...descriptor, ok: false, detail: cfg.ok ? 'configuración gratuita válida; conectividad no verificada sin prueba explícita' : cfg.error };
+  }
   try {
-    const res = await fetch(`${getProviderBase(profile)}/api/tags`, { signal: AbortSignal.timeout(5000) });
+    const res = await fetch(`${getProviderBase(profile)}/api/tags`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
     if (!res.ok) {
       return { ...descriptor, ok: false, detail: `el proveedor respondió ${res.status}` };
     }
@@ -290,6 +322,11 @@ export async function profileTestCompletion(
   prompt: string = DEFAULT_TEST_PROMPT,
 ): Promise<ProfileTestResult> {
   const descriptor = { ...describeProfile(profile) };
+  if (isCompatibleProvider(profile.spec.provider)) {
+    const t0 = Date.now();
+    const result = await providerChat(profile, { messages: [{ role: 'user', content: prompt }], numPredict: 8, timeoutMs: 30000 });
+    return result.ok ? { ...descriptor, ok: true, text: result.content, latencyMs: Date.now() - t0 } : { ...descriptor, ok: false, error: result.error, latencyMs: Date.now() - t0 };
+  }
   try {
     const t0 = Date.now();
     const options = { num_predict: 8, temperature: 0 };
@@ -304,6 +341,7 @@ export async function profileTestCompletion(
         options,
       }),
       signal: AbortSignal.timeout(30000),
+      redirect: 'error',
     });
     if (chat.ok) {
       const body = (await chat.json()) as { message?: { content?: string } };
@@ -320,6 +358,7 @@ export async function profileTestCompletion(
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ model: profile.spec.model, prompt, stream: false, options }),
       signal: AbortSignal.timeout(30000),
+      redirect: 'error',
     });
     if (!legacy.ok) {
       return { ...descriptor, ok: false, error: `provider_status_${legacy.status}`, latencyMs: Date.now() - t0 };

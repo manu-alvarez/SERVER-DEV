@@ -74,11 +74,11 @@ test('UES: dependencia interna inexistente y auto-dependencia → rechazo', () =
   assert.equal(r2.ok, false);
 });
 
-test('UES: los 19 tipos del catálogo aceptan artefactos; un tipo inventado se rechaza', () => {
+test('UES: los 20 tipos del catálogo aceptan artefactos; un tipo inventado se rechaza', () => {
   const tipos = [
     'agent','multi-agent-system','workflow','framework','mcp-server','skill-pack',
     'prompt-system','knowledge-base','rag-system','tool-collection','harness',
-    'evaluation','application','agentic-app','api-platform','saas',
+    'evaluation','application','agentic-app','api-platform','saas','source-project',
     'enterprise-architecture','infrastructure-stack','deployment-architecture',
   ];
   for (const t of tipos) {

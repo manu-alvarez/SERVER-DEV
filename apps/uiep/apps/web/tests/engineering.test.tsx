@@ -41,7 +41,12 @@ describe('capacitySummary — honestidad del catálogo', () => {
     const entry: CatalogEntry = { type: 'prompt-system', capabilities: { schema: true, generator: true, execution: false, validation: true } }
     const s = capacitySummary(entry)
     expect(s).toContain('genera documentos')
-    expect(s).toContain('sandbox/módulos futuros')
+    expect(s).toContain('sin runtime propio dentro de UIEP')
+  })
+  test('exportación ejecutable externamente no se confunde con runtime UIEP', () => {
+    const entry: CatalogEntry = { type: 'source-project', portableExport: 'contract-lab', capabilities: { schema: true, generator: true, execution: false, validation: true } }
+    expect(capacitySummary(entry)).toContain('ZIP API Contract Lab')
+    expect(capacitySummary(entry)).toContain('sin runtime propio dentro de UIEP')
   })
   test('ejecutable lo declara', () => {
     const entry: CatalogEntry = { type: 'agent', capabilities: { schema: true, generator: true, execution: true, validation: true } }
@@ -104,5 +109,25 @@ describe('utilidades menores', () => {
   test('truncate corta con elipsis', () => {
     expect(truncate('abcdef', 4)).toBe('abcd…')
     expect(truncate(null)).toBe('')
+  })
+})
+
+describe('Descarga persistida de bundle ZIP o JSON', () => {
+  test('el cliente obtiene bytes originales y comprueba MIME sin JSON parse', async () => {
+    const { exportBlob } = await import('../src/lib/api')
+    const originalFetch = globalThis.fetch
+    const calls: string[] = []
+    try {
+      globalThis.fetch = async (input) => {
+        calls.push(String(input))
+        if (String(input).endsWith('.zip')) return new Response(new Uint8Array([0x50, 0x4b, 0x03, 0x04]), { headers: { 'content-type': 'application/zip' } })
+        return new Response('{\n  "preserved": true\n}', { headers: { 'content-type': 'application/json; charset=utf-8' } })
+      }
+      expect([...new Uint8Array(await (await exportBlob('example@1.0.0.zip')).arrayBuffer())]).toEqual([80, 75, 3, 4])
+      expect(await (await exportBlob('example.export.json')).text()).toBe('{\n  "preserved": true\n}')
+      expect(calls[0]).toContain('example%401.0.0.zip')
+      globalThis.fetch = async () => new Response('<html>login</html>', { headers: { 'content-type': 'text/html' } })
+      await expect(exportBlob('example.zip')).rejects.toThrow('Formato')
+    } finally { globalThis.fetch = originalFetch }
   })
 })

@@ -277,3 +277,57 @@ test('runtime: entrada demasiado grande → 413 input_too_large', async () => {
   const b: any = run.body;
   assert.equal(b.error, 'input_too_large');
 });
+
+test('runtime approval API requires bearer, exact session and batch digest; records fail-closed approval, no replay', async () => {
+  const sessionId = await createSession('approval-agent');
+  const run = await runTurn(sessionId, 'hora');
+  assert.equal(run.body.status, 'requires_approval');
+  const digest = run.body.result.approvalRequest.digest;
+  const url = base + '/api/runtime/sessions/' + sessionId + '/approvals/' + run.body.executionId;
+  assert.equal((await fetch(url)).status, 401);
+  const inspected = await fetch(url, { headers: authHeaders });
+  assert.equal(inspected.status, 200);
+  assert.equal((await inspected.json() as { state: string }).state, 'pending');
+  const decide = (d: string, decision: string) => fetch(url + '/decision', { method: 'POST', headers: authHeaders, body: JSON.stringify({ digest: d, decision }) });
+  assert.equal((await decide('0'.repeat(64), 'approve')).status, 409);
+  const receipt = await decide(digest, 'approve');
+  assert.equal(receipt.status, 409);
+  assert.deepEqual(await receipt.json(), { ok: false, reason: 'approval_resume_unavailable', recorded: true, executed: false });
+  assert.equal((await decide(digest, 'approve')).status, 409);
+  assert.equal((await runTurn(sessionId, 'sí')).status, 409);
+  assert.equal((await decide(digest, 'deny')).status, 200);
+});
+
+test('runtime read-only decision requires separate bound operator credential; explicit local execution succeeds once', async () => {
+  process.env.UIEP_APPROVAL_OPERATOR_ID = 'fixture-operator';
+  process.env.UIEP_APPROVAL_OPERATOR_TOKEN = 'fixture-operator-not-real-0123456789';
+  const operatorHeaders = { ...authHeaders, 'x-uiep-approval-token': process.env.UIEP_APPROVAL_OPERATOR_TOKEN };
+  const failed = await fetch(base + '/api/runtime/sessions', { method: 'POST', headers: { ...authHeaders, 'x-uiep-approval-token': 'wrong' }, body: JSON.stringify({ agentSpecId: 'approval-agent' }) });
+  assert.equal(failed.status, 401);
+  const created = await fetch(base + '/api/runtime/sessions', { method: 'POST', headers: operatorHeaders, body: JSON.stringify({ agentSpecId: 'approval-agent' }) });
+  assert.equal(created.status, 201);
+  const { sessionId } = await created.json() as { sessionId: string };
+  const url = base + '/api/runtime/sessions/' + sessionId;
+  assert.equal((await fetch(url, { headers: authHeaders })).status, 403);
+  const run = await fetch(url + '/run', { method: 'POST', headers: operatorHeaders, body: JSON.stringify({ input: 'hora' }) });
+  assert.equal(run.status, 200);
+  const record = await run.json() as { executionId: string; result: { approvalRequest: { digest: string; executionSupported: boolean } } };
+  assert.equal(record.result.approvalRequest.executionSupported, true);
+  const body = JSON.stringify({ digest: record.result.approvalRequest.digest, decision: 'approve' });
+  const decisionUrl = url + '/approvals/' + record.executionId + '/decision';
+  assert.equal((await fetch(decisionUrl, { method: 'POST', headers: authHeaders, body })).status, 403);
+  const modified = await fetch(decisionUrl, { method: 'POST', headers: operatorHeaders, body: JSON.stringify({ digest: record.result.approvalRequest.digest, decision: 'approve', arguments: { forged: true } }) });
+  assert.equal(modified.status, 400);
+  const decision = await fetch(decisionUrl, { method: 'POST', headers: operatorHeaders, body });
+  assert.equal(decision.status, 200);
+  const resolved = await decision.json() as { state: string; executed: boolean };
+  assert.equal(resolved.state, 'readonly_batch_completed_no_agent_resume');
+  assert.equal(resolved.executed, true);
+  assert.equal((await fetch(decisionUrl, { method: 'POST', headers: operatorHeaders, body })).status, 409);
+});
+
+test('runtime agent cancellation endpoint is authenticated and never reports success for unknown run', async () => {
+  const cancel = base + '/api/runtime/runs/run-123456abcdef/cancel';
+  assert.equal((await fetch(cancel, { method: 'POST' })).status, 401);
+  assert.equal((await fetch(cancel, { method: 'POST', headers: authHeaders })).status, 404);
+});

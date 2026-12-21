@@ -66,7 +66,7 @@ desde la UI tal cual (mismo origen vía `/_uiep/api`).
 ## Web (`apps/uiep/apps/web` → `www/app/uiep`)
 
 Reescritura completa de `@uiep/web` (Vite + React 19 + MUI, tema oscuro, **HashRouter** —
-el estático vive bajo dos superficies del proxy: dominio `uiep.manuelalvarez.dev` y
+el estático vive bajo dos superficies del proxy: dominio `uiepdemo.example` y
 `/app/uiep`; API siempre mismo origen `/_uiep/api`). Sin axios: `fetch` con
 `credentials: same-origin` + header anti-CSRF en mutaciones.
 
@@ -80,7 +80,7 @@ el estático vive bajo dos superficies del proxy: dominio `uiep.manuelalvarez.de
 | **RunDialog** | Inspector de ejecución: estado, iteraciones, duración, llamadas a herramientas (resultado o motivo de rechazo), errores y texto final + descarga JSON. |
 
 El build emite **directamente** a `www/app/uiep` (superficie ya cableada en
-`msbross-proxy`: `DOMAIN_APP_MAP['uiep.manuelalvarez.dev']='uiep'`, fallback
+`msbross-proxy`: `DOMAIN_APP_MAP['uiepdemo.example']='uiep'`, fallback
 `/app/uiep/*` → `index.html`, API `/_uiep` → `uiep-backend:4000`, cabeceras anti-cache).
 Publicar = commit de los artefactos + `git pull` en el VPS.
 

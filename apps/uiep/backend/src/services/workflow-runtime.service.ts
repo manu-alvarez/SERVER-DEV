@@ -3,6 +3,9 @@ import {
   type WorkflowSpecV1,
   type WorkflowNode,
 } from '@uiep/agent-spec';
+import { createHash } from 'node:crypto';
+import { effectLedgerState } from './effect-ledger.service';
+import { acquireWorkflowExecution, reserveWorkflowAttempt, workflowResumeBlock, requestWorkflowCancellation, hasWorkflowCancellation, clearWorkflowCancellation } from './workflow-safety.service';
 import { getLatestSpec } from './spec-registry.service';
 import { createSession, runAgent } from './agent-runtime.service';
 import {
@@ -70,6 +73,7 @@ export type StartWorkflowResult =
   | { ok: true; workflowRunId: string };
 
 let inFlight = 0;
+const workflowControllers = new Map<string, AbortController>();
 
 export async function startWorkflowRun(workflowId: string, rawInput: string): Promise<StartWorkflowResult> {
   if (rawInput.length > envLimit('WORKFLOW_MAX_INPUT_CHARS', 4000)) {
@@ -87,6 +91,7 @@ export async function startWorkflowRun(workflowId: string, rawInput: string): Pr
     workflowRunId: newWorkflowRunId(),
     workflowId,
     workflowVersion: loaded.spec.metadata.version,
+    workflowSpecHash: createHash('sha256').update(JSON.stringify(loaded.spec)).digest('hex'),
     input: rawInput,
     status: 'running',
     steps: Object.fromEntries(loaded.spec.spec.nodes.map((n) => [n.id, { nodeId: n.id, type: n.type, status: 'pending', attempts: 0 }] as [string, WorkflowNodeStep])),
@@ -94,9 +99,11 @@ export async function startWorkflowRun(workflowId: string, rawInput: string): Pr
     errors: [],
     startedAt: new Date().toISOString(),
   };
+  const release = await acquireWorkflowExecution(run.workflowRunId);
+  if (!release) return { ok: false, reason: 'concurrency_limit' };
   await saveWorkflowRun(run);
   inFlight += 1;
-  void executeWorkflow(run, loaded.spec).catch((err) => {
+  void executeWorkflow(run, loaded.spec).then(release).catch((err) => {
     console.error('[UIEP] workflow_run_failed', err);
   }).finally(() => {
     inFlight -= 1;
@@ -112,32 +119,35 @@ export async function cancelWorkflowRun(runId: string): Promise<{ ok: boolean; r
   if (run.status === 'completed' || run.status === 'failed' || run.status === 'cancelled') {
     return { ok: false, reason: 'run_already_finished' };
   }
-  run.status = 'cancelling'; // el motor para en el siguiente punto seguro
-  await saveWorkflowRun(run);
+  if (!(await requestWorkflowCancellation(runId))) return { ok: false, reason: 'workflow_cancellation_store_unavailable' };
+  workflowControllers.get(runId)?.abort();
   return { ok: true };
 }
 
 export async function resumeWorkflowRun(runId: string): Promise<{ ok: boolean; reason?: string }> {
+  if (!(await loadWorkflowRun(runId))) return { ok: false, reason: 'run_not_found' };
+  const release = await acquireWorkflowExecution(runId);
+  if (!release) return { ok: false, reason: 'workflow_execution_uncertain' };
   const run = await loadWorkflowRun(runId);
-  if (!run) {
-    return { ok: false, reason: 'run_not_found' };
-  }
-  if (run.status !== 'failed' && run.status !== 'cancelled') {
-    return { ok: false, reason: 'run_not_resumable' };
-  }
+  if (!run) { await release(); return { ok: false, reason: 'run_not_found' }; }
+  if (run.status !== 'failed' && run.status !== 'cancelled') { await release(); return { ok: false, reason: 'run_not_resumable' }; }
+  const block = await workflowResumeBlock(run);
+  if (block) { await release(); return { ok: false, reason: block }; }
   const loaded = await loadWorkflow(run.workflowId);
-  if (!loaded.ok) {
-    return { ok: false, reason: 'workflow_not_registered' };
+  if (!loaded.ok) { await release(); return { ok: false, reason: 'workflow_not_registered' }; }
+  if (run.workflowSpecHash !== createHash('sha256').update(JSON.stringify(loaded.spec)).digest('hex')) {
+    await release(); return { ok: false, reason: 'workflow_spec_changed_or_unverified' };
   }
+  if (inFlight >= envLimit('WORKFLOW_MAX_CONCURRENT_RUNS', 4)) { await release(); return { ok: false, reason: 'concurrency_limit' }; }
+  if (!(await clearWorkflowCancellation(runId))) { await release(); return { ok: false, reason: 'workflow_cancellation_store_unavailable' }; }
+  for (const step of Object.values(run.steps)) if (step.status === 'cancelled' && step.attempts === 0) { step.status = 'pending'; delete step.error; delete step.finishedAt; }
   run.status = 'running';
-  run.errors.push(`resumed: reanudado desde el primer nodo no completado`);
+  run.errors.push('resumed: reanudado únicamente desde un nodo sin efectos verificados');
   await saveWorkflowRun(run);
   inFlight += 1;
-  void executeWorkflow(run, loaded.spec).catch((err) => {
+  void executeWorkflow(run, loaded.spec).then(release).catch((err) => {
     console.error('[UIEP] workflow_resume_failed', err);
-  }).finally(() => {
-    inFlight -= 1;
-  });
+  }).finally(() => { inFlight -= 1; });
   return { ok: true };
 }
 
@@ -148,10 +158,29 @@ interface EngineCtx {
   outputs: Map<string, string> // nodeId → salida (solo nodos ejecutados)
   prev: string | undefined
   deadline: number
+  signal: AbortSignal
+  cancelSignal: AbortSignal
 }
 
 async function executeWorkflow(run: WorkflowRunRecord, spec: WorkflowSpecV1): Promise<void> {
-  const ctx: EngineCtx = { input: run.input, outputs: new Map(), prev: undefined, deadline: Date.now() + envLimit('WORKFLOW_MAX_RUNTIME_MS', 600000) };
+  const controller = new AbortController();
+  workflowControllers.set(run.workflowRunId, controller);
+  controller.signal.addEventListener('abort', () => {
+    if (run.status === 'running') { run.status = 'cancelling'; void saveWorkflowRun(run).catch(() => undefined); }
+  }, { once: true });
+  const durationMs = Math.max(1, Math.min(2147483647, Math.floor(envLimit('WORKFLOW_MAX_RUNTIME_MS', 600000))));
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(durationMs)]);
+  const ctx: EngineCtx = { input: run.input, outputs: new Map(), prev: undefined, deadline: Date.now() + durationMs, signal, cancelSignal: controller.signal };
+  // Poll the independent marker for cancellation from another worker, without
+  // writing a stale workflow snapshot over a branch result.
+  let polling = false;
+  const poll = setInterval(async () => {
+    if (polling || controller.signal.aborted) return;
+    polling = true;
+    try { if (await hasWorkflowCancellation(run.workflowRunId)) controller.abort(); }
+    finally { polling = false; }
+  }, 50);
+  poll.unref();
   const byId = new Map<string, WorkflowNode>(spec.spec.nodes.map((n) => [n.id, n]));
   const executedParallelBranches = new Set<string>();
 
@@ -169,19 +198,16 @@ async function executeWorkflow(run: WorkflowRunRecord, spec: WorkflowSpecV1): Pr
 
   try {
     while (currentId) {
-      // Puntos seguros: ENTRE nodos se comprueba cancelación y deadlines.
-      const fresh = await loadWorkflowRun(run.workflowRunId);
-      if (fresh && fresh.status === 'cancelling') {
-        run.status = 'cancelling';
+      if (await hasWorkflowCancellation(run.workflowRunId)) controller.abort();
+      if (controller.signal.aborted) {
         for (const step of Object.values(run.steps)) {
-          if (step.status === 'pending' || step.status === 'running') {
-            step.status = 'cancelled';
-          }
+          if (step.status === 'pending' || step.status === 'running') step.status = 'cancelled';
         }
+        run.errors.push('workflow_cancelled');
         await finalize('cancelled');
         return;
       }
-      if (Date.now() > ctx.deadline) {
+      if (ctx.signal.aborted || Date.now() > ctx.deadline) {
         run.errors.push('workflow_timeout: se superó WORKFLOW_MAX_RUNTIME_MS');
         await finalize('failed');
         return;
@@ -215,6 +241,15 @@ async function executeWorkflow(run: WorkflowRunRecord, spec: WorkflowSpecV1): Pr
 
       if (node.type === 'agent') {
         const done = await runAgentNode(run, step, node, ctx);
+        if (controller.signal.aborted) {
+          step.status = 'cancelled';
+          step.error = 'workflow_cancelled';
+          step.finishedAt = new Date().toISOString();
+          for (const pending of Object.values(run.steps)) if (pending.status === 'pending' || pending.status === 'running') pending.status = 'cancelled';
+          run.errors.push('workflow_cancelled');
+          await finalize('cancelled');
+          return;
+        }
         if (!done.ok) {
           step.status = 'failed';
           step.error = done.error;
@@ -260,6 +295,12 @@ async function executeWorkflow(run: WorkflowRunRecord, spec: WorkflowSpecV1): Pr
         // parallel: ejecuta las ramas (agent) con tope de concurrencia y une.
         const branches = node.branches;
         const results = await runParallel(run, step, branches, byId, ctx);
+        if (controller.signal.aborted) {
+          for (const pending of Object.values(run.steps)) if (pending.status === 'pending' || pending.status === 'running') pending.status = 'cancelled';
+          run.errors.push('workflow_cancelled');
+          await finalize('cancelled');
+          return;
+        }
         step.branchOutputs = results.map((r) => ({ nodeId: r.nodeId, ok: r.ok, output: r.output?.slice(0, 2000), error: r.error }));
         const failedBranch = results.find((r) => !r.ok);
         if (failedBranch) {
@@ -289,6 +330,9 @@ async function executeWorkflow(run: WorkflowRunRecord, spec: WorkflowSpecV1): Pr
   } catch (err) {
     run.errors.push(`workflow_error: ${(err as Error).message}`);
     await finalize('failed');
+  } finally {
+    clearInterval(poll);
+    workflowControllers.delete(run.workflowRunId);
   }
 }
 
@@ -325,18 +369,44 @@ async function runAgentNode(
   let lastError = 'unknown';
 
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    if (ctx.signal.aborted) return { ok: false, error: 'workflow_interrupted_before_dispatch' };
+    const finishAttempt = await reserveWorkflowAttempt(run.workflowRunId, node.id);
+    if (!finishAttempt) { step.retryBlocked = 'workflow_retry_evidence_missing'; return { ok: false, error: step.retryBlocked }; }
     step.attempts = attempt;
+    step.retryBlocked = 'node_execution_in_flight';
     await saveWorkflowRun(run);
     try {
-      const outcome = await withTimeout(attemptAgentTurn(node, rendered, run), timeoutMs);
+      const nodeTimeout = AbortSignal.timeout(Math.max(1, Math.min(2147483647, Math.floor(timeoutMs))));
+      const nodeSignal = AbortSignal.any([ctx.signal, nodeTimeout]);
+      const outcome = await attemptAgentTurn(node, rendered, run, nodeSignal);
+      if (outcome.sessionId) step.agentSessionId = outcome.sessionId;
+      if (outcome.executionId) step.agentExecutionId = outcome.executionId;
+      if (nodeSignal.aborted) {
+        const receipt = !outcome.ok && outcome.blocked === 'effect_uncertain' ? 'effect_uncertain' : 'node_execution_uncertain';
+        await finishAttempt(receipt);
+        step.retryBlocked = receipt;
+        return { ok: false, error: ctx.cancelSignal.aborted ? 'workflow_cancelled' : `node_timeout_${timeoutMs}` };
+      }
       if (outcome.ok) {
-        step.agentSessionId = outcome.sessionId;
-        step.agentExecutionId = outcome.executionId;
+        await finishAttempt('completed');
+        delete step.retryBlocked;
         return { ok: true, output: outcome.output };
       }
       lastError = outcome.error;
+      if (outcome.blocked) {
+        await finishAttempt(outcome.blocked);
+        step.retryBlocked = outcome.blocked;
+        return { ok: false, error: lastError };
+      }
+      await finishAttempt('safe_no_effects');
+      delete step.retryBlocked;
     } catch (err) {
-      lastError = (err as Error).message === 'node_timeout' ? `node_timeout_${timeoutMs}` : `node_error: ${(err as Error).message}`;
+      // The Promise may still be running: never retry a timeout or unknown
+      // execution. Its durable reservation fences workflow resume too.
+      lastError = (err as Error).message === 'node_timeout' ? `node_timeout_${timeoutMs}` : 'node_execution_uncertain';
+      step.retryBlocked = 'node_execution_uncertain';
+      try { await finishAttempt('node_execution_uncertain'); } catch { /* missing outcome remains blocked */ }
+      return { ok: false, error: lastError };
     }
   }
   return { ok: false, error: lastError };
@@ -346,22 +416,25 @@ async function attemptAgentTurn(
   node: Extract<WorkflowNode, { type: 'agent' }>,
   input: string,
   run: WorkflowRunRecord,
-): Promise<{ ok: true; output: string; sessionId: string; executionId: string } | { ok: false; error: string }> {
-  // La sesión del agente es NUEVA por intento (aislada y trazable) — el
-  // agente hereda gateway/tools/knowledge/memory de su PROPIO spec.
+  signal: AbortSignal,
+): Promise<{ ok: true; output: string; sessionId: string; executionId: string } |
+  { ok: false; error: string; sessionId?: string; executionId?: string; blocked?: 'approval_required' | 'effect_uncertain' | 'node_execution_uncertain' }> {
+  if (signal.aborted) return { ok: false, error: 'agent_cancelled_before_dispatch', blocked: 'node_execution_uncertain' };
   const ses = await createSession(node.agentSpecId);
-  if (!ses.ok) {
-    return { ok: false, error: `agent_session_failed: ${ses.reason}` };
-  }
-  const result = await runAgent(ses.session.sessionId, input);
-  if (!result.ok) {
-    return { ok: false, error: `agent_run_failed: ${result.reason}` };
-  }
+  if (!ses.ok) return { ok: false, error: `agent_session_failed: ${ses.reason}` };
+  const sessionId = ses.session.sessionId;
+  const result = await runAgent(sessionId, input, undefined, signal);
+  if (!result.ok) return { ok: false, error: `agent_run_failed: ${result.reason}`, sessionId, blocked: 'node_execution_uncertain' };
   const rec = result.record;
+  const executionId = rec.executionId;
   if (rec.status !== 'completed' && rec.status !== 'completed_without_tools') {
-    return { ok: false, error: `agent_status_${rec.status}: ${rec.errors.join(' | ') || 'sin detalle'}` };
+    const effects = await effectLedgerState(executionId);
+    const blocked = rec.status === 'requires_approval' ? 'approval_required' :
+      effects !== 'none' || rec.errors.some(error => error.includes('effect_reconciliation_required')) ? 'effect_uncertain' :
+      rec.status === 'timeout' || rec.status === 'cancelled' || rec.status === 'running' ? 'node_execution_uncertain' : undefined;
+    return { ok: false, error: `agent_status_${rec.status}: ${rec.errors.join(' | ') || 'sin detalle'}`, sessionId, executionId, blocked };
   }
-  return { ok: true, output: rec.result.text ?? '', sessionId: ses.session.sessionId, executionId: rec.executionId };
+  return { ok: true, output: rec.result.text ?? '', sessionId, executionId };
 }
 
 async function runParallel(
@@ -377,12 +450,17 @@ async function runParallel(
   const worker = async () => {
     while (queue.length > 0) {
       const branchId = queue.shift()!;
+      if (ctx.signal.aborted) { results.push({ nodeId: branchId, ok: false, error: 'workflow_interrupted_before_dispatch' }); continue; }
       const branchNode = byId.get(branchId);
       if (!branchNode || branchNode.type !== 'agent') {
         results.push({ nodeId: branchId, ok: false, error: 'branch_not_agent' });
         continue;
       }
       const branchStep: WorkflowNodeStep = run.steps[branchId] ?? (run.steps[branchId] = { nodeId: branchId, type: 'agent', status: 'pending', attempts: 0 });
+      if (branchStep.status === 'completed') {
+        results.push({ nodeId: branchId, ok: true, output: branchStep.output });
+        continue;
+      }
       branchStep.status = 'running';
       branchStep.startedAt = new Date().toISOString();
       await saveWorkflowRun(run);
@@ -404,17 +482,4 @@ async function runParallel(
   };
   await Promise.all(Array.from({ length: concurrency }, worker));
   return results.sort((a, b) => branches.indexOf(a.nodeId) - branches.indexOf(b.nodeId));
-}
-
-function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error('node_timeout')), ms);
-    p.then((v) => {
-      clearTimeout(t);
-      resolve(v);
-    }).catch((e) => {
-      clearTimeout(t);
-      reject(e);
-    });
-  });
 }

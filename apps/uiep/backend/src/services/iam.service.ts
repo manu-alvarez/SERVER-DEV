@@ -10,10 +10,10 @@ import { audit } from './observability.service';
  *   plataforma (UIEP_CONSOLE_PASSWORD) los gestiona — el admin raíz NUNCA
  *   se persiste aquí.
  * · Tenants: separación LÓGICA de recursos por tenantId. Los recursos
- *   'platform' (los creados antes del IAM y los del admin) son visibles a
- *   todos los usuarios autenticados; los de un tenant SOLO a sus miembros.
- * · Roles → permisos granulares (matriz fija, sin UI para permisos: menor
- *   superficie). Autorización en TODA ruta de ingeniería vía authz().
+ *   'platform' tiene semántica de recurso compartido en el helper histórico;
+ *   los endpoints de stores compartidos quedan reservados al admin raíz.
+ * · Roles → permisos granulares; la consola restringe registros globales
+ *   hasta disponer de workspaces realmente aislados.
  *
  * Persistencia: JSON atómico (tmp+rename) — evaluación M17: el volumen y la
  * concurrencia actuales no justifican migrar a SQL; los writes atómicos y la
@@ -84,14 +84,14 @@ export async function createUser(input: { username: string; password: string; te
   if (!USER_ID_RE.test(username)) {
     return { ok: false, status: 400, reason: 'username_inválido (slug 3-32)' };
   }
-  if (!TENANT_ID_RE.test(tenantId)) {
+  if (!TENANT_ID_RE.test(tenantId) || tenantId === PLATFORM_TENANT) {
     return { ok: false, status: 400, reason: 'tenantId_inválido (slug 2-32)' };
   }
-  if (!ROLE_PERMISSIONS[input.role]) {
+  if (!isIamRole(input.role)) {
     return { ok: false, status: 400, reason: 'rol_inválido' };
   }
-  if (typeof input.password !== 'string' || input.password.length < 10) {
-    return { ok: false, status: 400, reason: 'password_debe_tener_10+_caracteres' };
+  if (typeof input.password !== 'string' || input.password.length < 10 || input.password.length > 1024) {
+    return { ok: false, status: 400, reason: 'password_debe_tener_10_a_1024_caracteres' };
   }
   const run = mutex.then(async () => {
     const users = await readUsers();
@@ -140,20 +140,13 @@ export async function deleteUser(username: string, actor: string): Promise<{ ok:
 
 /** Verifica credenciales y devuelve el perfil público del usuario. */
 export function verifyUser(username: string, password: string): { ok: true; user: Pick<IamUser, 'id' | 'username' | 'tenantId' | 'role'> } | { ok: false } {
-  // Síncrono por diseño (scrypt sobre un único fichero pequeño, usuario por login).
-  let users: IamUser[] = [];
-  try {
-    users = (JSON.parse(readFileSync(IAM_FILE, 'utf8')).users ?? []) as IamUser[];
-  } catch {
-    users = [];
-  }
-  const user = users.find((u) => u.username === username.trim().toLowerCase());
-  if (!user) {
-    return { ok: false };
-  }
+  // Bounded scrypt and a validated account record; fail closed on corrupt IAM storage.
+  if (username.length > 128 || password.length > 1024) return { ok: false };
+  const user = currentUser(username.trim().toLowerCase());
+  if (!user) return { ok: false };
   const given = Buffer.from(hashPassword(password, user.passwordSalt));
   const expected = Buffer.from(user.passwordHash);
-  if (!timingSafeEqual(given, expected)) {
+  if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
     return { ok: false };
   }
   return { ok: true, user: { id: user.id, username: user.username, tenantId: user.tenantId, role: user.role } };
@@ -162,38 +155,56 @@ export function verifyUser(username: string, password: string): { ok: true; user
 /* ── Sesión de USUARIO (cookie firmada separada de la de consola) ────────── */
 
 const USER_COOKIE = 'uiep_user';
-const USER_SESSION_SECRET = () => process.env.UIEP_SESSION_SECRET || process.env.UIEP_CONSOLE_PASSWORD || '';
+/** Dedicated secret is mandatory for IAM; no predictable fallback to empty or console password. */
+function userSessionSecret(): string | null {
+  const secret = process.env.UIEP_SESSION_SECRET;
+  return secret && Buffer.byteLength(secret, 'utf8') >= 32 ? secret : null;
+}
+export function iamSessionConfigured(): boolean { return userSessionSecret() !== null; }
+function isIamRole(role: unknown): role is IamRole { return role === 'admin' || role === 'operator' || role === 'viewer'; }
+function currentUser(username: string): IamUser | null {
+  try {
+    const users = (JSON.parse(readFileSync(IAM_FILE, 'utf8')) as { users?: IamUser[] }).users;
+    if (!Array.isArray(users)) return null;
+    const u = users.find((user) => user.username === username);
+    if (!u || !isIamRole(u.role) || u.tenantId === PLATFORM_TENANT || !USER_ID_RE.test(u.username) || !TENANT_ID_RE.test(u.tenantId) || u.id !== `usr-${u.username}` || !/^[a-f0-9]{32}$/.test(u.passwordSalt) || !/^[a-f0-9]{128}$/.test(u.passwordHash)) return null;
+    return u;
+  } catch { return null; }
+}
+function sessionRevision(user: IamUser, secret: string): string {
+  return createHmac('sha256', secret).update(JSON.stringify(['uiep-user-revision-v2', user.id, user.username, user.tenantId, user.role, user.passwordSalt, user.passwordHash, user.createdAt])).digest('base64url');
+}
+const MAX_USER_TTL_MS = 8 * 3600_000;
 
-export function signUserToken(user: Pick<IamUser, 'id' | 'username' | 'tenantId' | 'role'>, ttlMs = 8 * 3600_000): string {
-  const payload = { ...user, exp: Date.now() + ttlMs };
+export function signUserToken(user: Pick<IamUser, 'id' | 'username' | 'tenantId' | 'role'>, ttlMs = MAX_USER_TTL_MS): string {
+  const secret = userSessionSecret();
+  const registered = currentUser(user.username);
+  if (!secret || !registered || registered.id !== user.id || registered.tenantId !== user.tenantId || registered.role !== user.role || !Number.isSafeInteger(ttlMs) || ttlMs <= 0 || ttlMs > MAX_USER_TTL_MS) throw new Error('iam_session_unavailable');
+  const payload = { id: registered.id, username: registered.username, tenantId: registered.tenantId, role: registered.role, exp: Date.now() + ttlMs, revision: sessionRevision(registered, secret) };
   const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
-  const sig = createHmac('sha256', USER_SESSION_SECRET()).update(body).digest('base64url');
+  const sig = createHmac('sha256', secret).update(body).digest('base64url');
   return `${body}.${sig}`;
 }
 
 export type UserPrincipal = { id: string; username: string; tenantId: string; role: IamRole; via: 'user-session' | 'console-admin' };
 
-/** Verifica el token de usuario (HMAC + expiración). */
+/** Validate signature, token shape, and CURRENT account state; deleted/recreated accounts revoke old tokens. */
 export function verifyUserToken(token: string): UserPrincipal | null {
-  const [body, sig] = token.split('.');
-  if (!body || !sig) {
-    return null;
-  }
-  const expected = createHmac('sha256', USER_SESSION_SECRET()).update(body).digest('base64url');
-  const a = Buffer.from(sig);
-  const b = Buffer.from(expected);
-  if (a.length !== b.length || !timingSafeEqual(a, b)) {
-    return null;
-  }
+  const secret = userSessionSecret();
+  if (!secret || typeof token !== 'string' || token.length > 2048) return null;
+  const parts = token.split('.');
+  if (parts.length !== 2 || !parts.every((part) => /^[a-zA-Z0-9_-]+$/.test(part))) return null;
+  const [body, sig] = parts;
+  const expected = createHmac('sha256', secret).update(body).digest('base64url');
+  const a = Buffer.from(sig), b = Buffer.from(expected);
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
   try {
-    const payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as { exp?: number; id: string; username: string; tenantId: string; role: IamRole };
-    if (!payload.exp || payload.exp < Date.now()) {
-      return null;
-    }
-    return { id: payload.id, username: payload.username, tenantId: payload.tenantId, role: payload.role, via: 'user-session' };
-  } catch {
-    return null;
-  }
+    const payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as { exp?: number; id?: unknown; username?: unknown; tenantId?: unknown; role?: unknown; revision?: unknown };
+    if (typeof payload.exp !== 'number' || !Number.isSafeInteger(payload.exp) || payload.exp <= Date.now() || payload.exp > Date.now() + MAX_USER_TTL_MS || typeof payload.username !== 'string' || typeof payload.revision !== 'string' || !isIamRole(payload.role)) return null;
+    const user = currentUser(payload.username);
+    if (!user || user.id !== payload.id || user.tenantId !== payload.tenantId || user.role !== payload.role || sessionRevision(user, secret) !== payload.revision) return null;
+    return { id: user.id, username: user.username, tenantId: user.tenantId, role: user.role, via: 'user-session' };
+  } catch { return null; }
 }
 
 export const USER_COOKIE_NAME = USER_COOKIE;
@@ -204,7 +215,7 @@ export function permissionsOf(principal: UserPrincipal): IamPermission[] {
   if (principal.via === 'console-admin') {
     return ROLE_PERMISSIONS.admin;
   }
-  return ROLE_PERMISSIONS[principal.role] ?? [];
+  return isIamRole(principal.role) ? ROLE_PERMISSIONS[principal.role].filter((permission) => permission !== 'iam:manage') : [];
 }
 
 /** ¿Puede el principal VER un recurso del tenant dado? */
@@ -213,7 +224,7 @@ export function canSeeTenant(principal: UserPrincipal, resourceTenant: string | 
   if (tenant === PLATFORM_TENANT) {
     return true; // los recursos de plataforma son visibles a todos los autenticados
   }
-  return principal.tenantId === tenant || principal.role === 'admin';
+  return principal.tenantId === tenant || principal.via === 'console-admin';
 }
 
 /** Aislamiento: un usuario NUNCA ve recursos de otro tenant (salvo platform). */
